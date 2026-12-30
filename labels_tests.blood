@@ -1,0 +1,57 @@
+namespace screen
+
+/// A white picture with gray bars like the stems of letters: x, y, width, height.
+fn bars(places: [(i32, i32, i32, i32)]) -> Picture {
+    let pixels = Vec.filled<u8>(120 * 60 * 4, 255)
+    for (left, top, wide, high) in places {
+        for y in top..top + high { for x in left..left + wide { for part in 0i32..3 {
+            pixels[((y * 120 + x) * 4 + part).to_u64()] = 60
+        } } }
+    }
+    Picture { width: 120, height: 60, pixels }
+}
+
+fn labels(picture: Picture, lines: [TextLine]) -> Vec<Rect> { missed_labels(picture, grays(picture), lines) }
+
+fn word(text: str, area: Rect) -> TextLine { line_of([TextWord { text: text.clone(), area }]) }
+
+test "letters close together are one label" {
+    let two = labels(bars([(10, 20, 2, 10), (15, 20, 2, 10), (60, 20, 2, 10), (64, 22, 2, 8)]), [])
+    assert two.len() == 2
+    for area in two { assert area.height >= 10 && area.height <= 12 && area.width >= 6 && area.width <= 9 }
+    assert labels(bars([]), []).is_empty()
+}
+
+test "lines, frames and big shapes aren't labels" {
+    assert labels(bars([(5, 30, 100, 1)]), []).is_empty()
+    assert labels(bars([(10, 10, 50, 1), (10, 30, 50, 1), (10, 10, 1, 20), (59, 10, 1, 21)]), []).is_empty()
+}
+
+test "what was read isn't looked at again" {
+    let picture = bars([(10, 20, 2, 10), (15, 20, 2, 10)])
+    assert labels(picture, [word("ll", rect(9, 19, 9, 12))]).is_empty()
+}
+
+test "a label counts if two copies agree, at its own place" {
+    let picture = bars([(10, 20, 2, 10), (15, 20, 2, 10)])
+    let gray = grays(picture)
+    let found = labels(picture, [])
+    let strips = strips_of(picture, gray, found)
+    assert strips.len() == 1
+    let strip = strips[0]
+    let step = step_of(found[0])
+    // Dark on white, three times.
+    for copy in 0i32..3 {
+        assert strip.picture.color_at((MARGIN + copy * step + 11 - found[0].x).to_u32(), (strip.rows[0] + 5).to_u32()) == .Some(Color { red: 0, green: 0, blue: 0 })
+    }
+    let places = [rect(MARGIN + copy * step, strip.rows[0], 8, 11) for copy in 0i32..3]
+    let read = agreed(strip, [word("No", places[0]), word("Ho", places[1]), word("No", places[2])])
+    assert read == [word("No", rect(found[0].x, found[0].y, 8, 11))]
+    assert agreed(strip, [word("No", places[0]), word("Ho", places[1]), word("Mo", places[2])]).is_empty()
+    assert agreed(strip, [word("|", places[0]), word("|", places[1])]).is_empty()
+}
+
+test "lines are ordered like a page" {
+    let lines = in_order([word("c", rect(5, 40, 9, 10)), word("b", rect(50, 9, 9, 10)), word("a", rect(5, 12, 9, 10))])
+    assert [l.text.clone() for l in lines] == ["a", "b", "c"]
+}

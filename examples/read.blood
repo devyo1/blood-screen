@@ -1,0 +1,15 @@
+/// Prints the text in picture files, one line for each line of text.
+/// Usage: blood run examples.read.main -- a.png b.jpg
+namespace examples.read
+
+pub fn main() fails { screen.Error, std.sys.IoError } {
+    provide { std.sys.Host, screen.Native, screen.Reader.Live } {
+        for path in std.os.args() {
+            let picture = screen.Picture.decode(std.sys.Fs.read(path)?)?
+            let began = std.sys.Clock.now()
+            let lines = screen.Reader.read(picture, .{})?
+            std.sys.Stdio.write_out("$path: ${(std.sys.Clock.now() - began) / 1000000} ms\n")?
+            for line in lines { std.sys.Stdio.write_out("  ${line.text}\n")? }
+        }
+    }
+}

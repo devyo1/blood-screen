@@ -1,0 +1,225 @@
+/// A second look for short text. Windows' reader skips most words that stand alone, like the `OK` on
+/// a button, but reads them well in a longer line. So each bit of a picture that looks like text and
+/// wasn't read is drawn three times in a row, as dark letters on white, and counts if two agree.
+namespace screen
+
+priv const COPIES: i32 = 3
+priv const MOST_LABELS: u64 = 600
+priv const STRIP_HEIGHT: i32 = 900
+priv const MARGIN: i32 = 20
+
+/// One part of a letter, or several that belong together.
+@derive(Copy)
+priv struct Mark { left: i32, top: i32, right: i32, bottom: i32 }
+
+/// Labels drawn under each other, and where each one's row starts.
+priv struct Strip { picture: Picture, labels: Vec<Rect>, rows: Vec<i32> }
+
+priv fn grays(picture: Picture) -> Vec<u8> {
+    let made = Vec.filled<u8>(picture.width.to_u64() * picture.height.to_u64(), 0)
+    for i in 0..made.len() {
+        let p = i * 4
+        made[i] = ((picture.pixels[p].to_u32() * 77 + picture.pixels[p + 1].to_u32() * 150 + picture.pixels[p + 2].to_u32() * 29) / 256).to_u8()
+    }
+    made
+}
+
+/// Places that look like short text and aren't in `lines`.
+priv fn missed_labels(picture: Picture, gray: [u8], lines: [TextLine]) -> Vec<Rect> {
+    let width = picture.width.to_u64()
+    let height = picture.height.to_u64()
+    // 1 where the brightness changes, which is around letters. 2 once it's been used.
+    let busy = Vec.filled<u8>(gray.len(), 0)
+    for y in 0..height {
+        for x in 0..width {
+            let i = y * width + x
+            let low = gray[i]
+            let high = low
+            if x + 1 < width { low = std.num.min(low, gray[i + 1]); high = std.num.max(high, gray[i + 1]) }
+            if y + 1 < height { low = std.num.min(low, gray[i + width]); high = std.num.max(high, gray[i + width]) }
+            if high - low > 40 { busy[i] = 1 }
+        }
+    }
+    // What has been read needs no second look.
+    for line in lines {
+        for word in line.words {
+            let area = word.area
+            for y in std.num.max(area.y - 2, 0)..std.num.min(area.y + area.height + 2, picture.height.to_i32()) {
+                for x in std.num.max(area.x - 2, 0)..std.num.min(area.x + area.width + 2, picture.width.to_i32()) {
+                    busy[y.to_u64() * width + x.to_u64()] = 0
+                }
+            }
+        }
+    }
+    let marks: Vec<Mark> = []
+    let todo: Vec<u64> = []
+    for start in 0..busy.len() {
+        if busy[start] != 1 { continue }
+        busy[start] = 2
+        todo.push(start)
+        let mark = Mark { left: (start % width).to_i32(), top: (start / width).to_i32(), right: (start % width).to_i32(), bottom: (start / width).to_i32() }
+        let size: i32 = 0
+        while !todo.is_empty() {
+            let i = todo[todo.len() - 1]
+            todo.truncate(todo.len() - 1)
+            size += 1
+            let x = i % width
+            let y = i / width
+            mark.left = std.num.min(mark.left, x.to_i32())
+            mark.right = std.num.max(mark.right, x.to_i32())
+            mark.bottom = std.num.max(mark.bottom, y.to_i32())
+            for ny in (if y > 0 { y - 1 } else { 0 })..std.num.min(y + 2, height) {
+                for nx in (if x > 0 { x - 1 } else { 0 })..std.num.min(x + 2, width) {
+                    let near = ny * width + nx
+                    if busy[near] == 1 { busy[near] = 2; todo.push(near) }
+                }
+            }
+        }
+        let wide = mark.right - mark.left + 1
+        let high = mark.bottom - mark.top + 1
+        // Frames of small buttons are large but mostly empty.
+        let frame = wide >= 24 && high >= 14 && size <= (wide + high) * 5
+        if wide <= 60 && high <= 40 && high >= 2 && !frame { marks.push(mark) }
+    }
+    marks.sort_by_key({ m => m.left })
+    let open: Vec<Mark> = []
+    let done: Vec<Mark> = []
+    for mark in marks {
+        let joined = false
+        let i: u64 = 0
+        while i < open.len() {
+            let tall = std.num.max(open[i].bottom - open[i].top, mark.bottom - mark.top) + 1
+            let beside = mark.top <= open[i].bottom + 2 && mark.bottom + 2 >= open[i].top
+            if mark.left > open[i].right + 25 {
+                done.push(open[i])
+                open[i] = open[open.len() - 1]
+                open.truncate(open.len() - 1)
+                continue
+            }
+            if !joined && beside && mark.left - open[i].right - 1 <= tall * 6 / 10 {
+                open[i].right = std.num.max(open[i].right, mark.right)
+                open[i].top = std.num.min(open[i].top, mark.top)
+                open[i].bottom = std.num.max(open[i].bottom, mark.bottom)
+                joined = true
+            }
+            i += 1
+        }
+        if !joined { open.push(mark) }
+    }
+    for mark in open { done.push(mark) }
+    let found: Vec<Rect> = []
+    for m in done {
+        let area = Rect { x: m.left, y: m.top, width: m.right - m.left + 1, height: m.bottom - m.top + 1 }
+        if area.height >= 6 && area.height <= 40 && area.width >= 4 && area.width <= 400 { found.push(area) }
+    }
+    // On a crowded screen, those nearest the top.
+    found.sort_by_key({ area => area.y })
+    if found.len() > MOST_LABELS { found.truncate(MOST_LABELS) }
+    found
+}
+
+priv fn step_of(label: Rect) -> i32 { label.width + label.height * 6 / 10 + 2 }
+
+/// Draws labels three times each. As many strips as needed, none too high to read quickly.
+priv fn strips_of(picture: Picture, gray: [u8], labels: [Rect]) -> Vec<Strip> {
+    let strips: Vec<Strip> = []
+    let from: u64 = 0
+    while from < labels.len() {
+        let rows: Vec<i32> = []
+        let wide: i32 = 0
+        let high = MARGIN
+        let to = from
+        while to < labels.len() && (to == from || high + labels[to].height + MARGIN <= STRIP_HEIGHT) {
+            rows.push(high)
+            high += labels[to].height + MARGIN
+            wide = std.num.max(wide, MARGIN * 2 + step_of(labels[to]) * COPIES)
+            to += 1
+        }
+        let pixels = Vec.filled<u8>(wide.to_u64() * high.to_u64() * 4, 255)
+        for i in from..to { draw_label(mut pixels, wide, rows[i - from], picture, gray, labels[i]) }
+        strips.push(Strip { picture: Picture { width: wide.to_u32(), height: high.to_u32(), pixels }, labels: labels[from..to].to_vec(), rows })
+        from = to
+    }
+    strips
+}
+
+priv fn apart(a: i32, b: i32) -> i32 { if a > b { a - b } else { b - a } }
+
+priv fn draw_label(mut pixels: Vec<u8>, wide: i32, row: i32, picture: Picture, gray: [u8], label: Rect) {
+    let width = picture.width.to_i32()
+    // The color just outside the label is its background; the one furthest from that is the ink.
+    let paper = gray[(std.num.max(label.y - 1, 0) * width + std.num.max(label.x - 1, 0)).to_u64()].to_i32()
+    let ink = paper
+    for y in label.y..label.y + label.height {
+        for x in label.x..label.x + label.width {
+            let shade = gray[(y * width + x).to_u64()].to_i32()
+            if apart(shade, paper) > apart(ink, paper) { ink = shade }
+        }
+    }
+    if ink == paper { return }
+    for y in 0..label.height {
+        for x in 0..label.width {
+            let shade = gray[((label.y + y) * width + label.x + x).to_u64()].to_i32()
+            let value = std.num.clamp(255 - (shade - paper) * 255 / (ink - paper), 0, 255).to_u8()
+            for copy in 0..COPIES {
+                let at = (((row + y) * wide + MARGIN + copy * step_of(label) + x) * 4).to_u64()
+                for part in 0u64..3 { pixels[at + part] = value }
+            }
+        }
+    }
+}
+
+/// The labels whose copies agree, as lines with their places in the picture they came from.
+priv fn agreed(strip: Strip, read: [TextLine]) -> Vec<TextLine> {
+    let found: Vec<TextLine> = []
+    for i in 0..strip.labels.len() {
+        let label = strip.labels[i]
+        let step = step_of(label)
+        let copies: Vec<Vec<TextWord>> = [[], [], []]
+        for line in read {
+            for word in line.words {
+                let middle = word.area.center()
+                let x = middle.x - MARGIN
+                if middle.y < strip.rows[i] - 6 || middle.y > strip.rows[i] + label.height + 6 || x < 0 || x / step >= COPIES { continue }
+                let copy = x / step
+                let area = Rect { x: label.x + word.area.x - MARGIN - copy * step, y: label.y + word.area.y - strip.rows[i], ..word.area }
+                copies[copy.to_u64()].push(TextWord { text: word.text.clone(), area })
+            }
+        }
+        let texts = [std.text.join([w.text.clone() for w in copy], " ") for copy in copies]
+        for (a, b) in [(0u64, 1u64), (0, 2), (1, 2)] {
+            if texts[a] == texts[b] && has_letter(texts[a]) {
+                found.push(line_of(copies[a].clone()))
+                break
+            }
+        }
+    }
+    found
+}
+
+/// Also true for digits and for anything outside ASCII.
+priv fn has_letter(text: str) -> bool {
+    let small = std.text.lower(text)
+    for i in 0..small.len() { if small.byte(i) != ' ' && !is_punctuation(small.byte(i)) { return true } }
+    false
+}
+
+/// Top to bottom, and left to right where lines are side by side.
+priv fn in_order(move lines: Vec<TextLine>) -> Vec<TextLine> {
+    lines.sort_by_key({ line => line.area.y })
+    let ordered: Vec<TextLine> = []
+    let row: Vec<TextLine> = []
+    let bottom: i32 = 0
+    for line in lines {
+        if !row.is_empty() && line.area.center().y >= bottom {
+            row.sort_by_key({ l => l.area.x })
+            for l in row { ordered.push(l.clone()) }
+            row.clear()
+        }
+        if row.is_empty() { bottom = line.area.y + line.area.height }
+        row.push(line.clone())
+    }
+    row.sort_by_key({ l => l.area.x })
+    for l in row { ordered.push(l.clone()) }
+    ordered
+}

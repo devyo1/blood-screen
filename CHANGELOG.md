@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+
+- Short text that stands alone, such as `OK` on a button, is found far more often: 120 of 128 test labels instead of 57. Reading a full monitor takes about half as long again.
+- Lines of text come in reading order: top to bottom, then left to right.
+
 ## 0.1.1
 
 - Fixed: programs that installed the package from GitHub on Windows failed to link, with `undefined symbol: IID_IAsyncInfo`.

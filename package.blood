@@ -1,7 +1,7 @@
 /// `screen`: take pictures of the screen and look at them. `native/` holds the operating-system code.
 Package {
     name: "screen"
-    version: "0.1.1"
+    version: "0.2.0"
     // Only for pauses between looks, as in `wait_for_change`.
     caps: [.Clock]
     ffi: Ffi {

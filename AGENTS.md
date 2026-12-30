@@ -40,6 +40,7 @@ Provide `screen.Native` and `screen.Screen.Live` (and `screen.Reader.Live`, `scr
 | `shot.blood` | `take`, `Target`, `Shot` and its coordinates |
 | `picture.blood` | Everything that only needs pixels |
 | `text.blood` | Reading and finding text, and the `Reader` service |
+| `labels.blood` | The second look for short text that Windows' reader skips |
 | `wait.blood` | The `wait_` functions |
 | `live.blood`, `native/` | Windows. One C file per system behind `blood_screen.h` |
 | `fake.blood` | Layers for tests |

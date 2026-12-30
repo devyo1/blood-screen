@@ -12,7 +12,7 @@ std.sys.Fs.write("now.png", shot.picture.to_png()?)?
 ## Install
 
 ```sh
-blood pkg add github:devyo1/blood-screen@v0.1.1 --name screen --caps Clock --allow-ffi
+blood pkg add github:devyo1/blood-screen@v0.2.0 --name screen --caps Clock --allow-ffi
 ```
 
 ## Use
@@ -60,7 +60,7 @@ if shot.find_text("Save as", .{})? is .Some(found) { let middle = found.center()
 let done = screen.wait_for_text("Upload finished", .ActiveWindow, .{}, .{}, std.time.millis(30000))?
 ```
 
-It makes mistakes now and then, so don't trust it alone with amounts or codes. A full monitor takes around half a second; a small area is much faster.
+It makes mistakes now and then, so don't trust it alone with amounts or codes. A full monitor takes around a second; a small area is much faster.
 
 ### Wait for it
 

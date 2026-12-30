@@ -155,18 +155,12 @@ priv fn check_size(area: Rect) fails { Error } {
 pub layer Reader.Live: Reader needs { Native } {
     fn read(picture: Picture, options: ReadOptions) -> Vec<TextLine> fails { Error } {
         let language = options.language ?? ""
-        let cap: u64 = 262144
-        while true {
-            let raw = Vec.filled<u8>(cap, 0)
-            let len: u64 = 0
-            let status = Native.read_text(picture.width, picture.height, picture.pixels, reading_scale(picture), language, mut raw, mut len)
-            if status != SIZE_CHANGED {
-                check(status)?
-                return decode_lines(raw[..len])
-            }
-            cap = len
+        let lines = read_once(picture, language, reading_scale(picture))?
+        let gray = grays(picture)
+        for strip in strips_of(picture, gray, missed_labels(picture, gray, lines)) {
+            for line in agreed(strip, read_once(strip.picture, language, 3)?) { lines.push(line.clone()) }
         }
-        []
+        in_order(lines)
     }
     fn languages() -> Vec<str> fails { Error } {
         let raw = Vec.filled<u8>(16384, 0)
@@ -174,6 +168,21 @@ pub layer Reader.Live: Reader needs { Native } {
         check(Native.read_languages(mut raw, mut len))?
         std.text.split_whitespace(std.text.from_utf8_lossy(raw.slice(0, len)))
     }
+}
+
+priv fn read_once(picture: Picture, language: str, scale: u32) -> Vec<TextLine> needs { Native } fails { Error } {
+    let cap: u64 = 262144
+    while true {
+        let raw = Vec.filled<u8>(cap, 0)
+        let len: u64 = 0
+        let status = Native.read_text(picture.width, picture.height, picture.pixels, scale, language, mut raw, mut len)
+        if status != SIZE_CHANGED {
+            check(status)?
+            return decode_lines(raw[..len])
+        }
+        cap = len
+    }
+    []
 }
 
 /// How much to enlarge before reading. In tests with common fonts at 11 and 12 pixels, 3 times read

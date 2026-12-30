@@ -52,6 +52,7 @@ Every case this package was designed around, and what it does. "Live" means `tes
 | Wait for a message | `wait_for_text`; it reads again only when something changed | fake; tried on a real window |
 | Dark mode | Read as well as light | live |
 | Small letters | Enlarged 3 times first. In a test with three fonts, that got 89% of words exactly right at 11 pixels and 94% at 12 | measured once |
+| Short text alone, such as `OK` on a button | Windows' reader skips more than half of these, so what it missed is read again, repeated in a line. That found 120 of 128 button labels in fonts and words it wasn't tuned on, up from 57 | measured once, fake |
 | Letters that look alike, such as `0` and `O` | Count as the same if there is no better match | fake |
 | `Save` next to `Saved` and `Save as` | `Saved` doesn't match. `Save as` does, so look at all of `find_text` when it matters | fake |
 | A language that isn't installed | `NoLanguage`; `Reader.languages()` lists the ones that are | live, fake |
