@@ -1,0 +1,6 @@
+/// Small programs that use `screen`. Run one with `blood run examples.shot.main`.
+Package {
+    name: "examples"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [Dep { name: "screen", caps: [.Clock], allow_ffi: true }]
+}

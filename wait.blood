@@ -1,0 +1,101 @@
+namespace screen
+
+/// How the `wait_` functions look.
+@derive(Copy, Eq, Show)
+pub struct WaitOptions {
+    /// How much each color may differ and still count as the same, from 0 for exact to 255.
+    pub tolerance: u8 = 8
+    /// How many pixels must differ to count as a change. Raise it to ignore a blinking cursor.
+    pub min_pixels: u64 = 1
+    /// The pause between looks.
+    pub every: std.time.Duration = std.time.Duration { ns: 50000000 }
+}
+
+/// Something that changed on the screen.
+@derive(Eq, Show)
+pub struct Change {
+    /// The rectangle around everything that changed, on the screen.
+    pub area: Rect
+    /// What it looks like now.
+    pub shot: Shot
+}
+
+/// What changed between two shots of the same thing, on the screen. `.None` if too little did.
+pub fn Shot.change_since(now: Shot, before: Shot, options: WaitOptions) -> Option<Rect> {
+    // A window that was resized changed everywhere.
+    if now.picture.width != before.picture.width || now.picture.height != before.picture.height { return .Some(now.area) }
+    let .Some(found) = now.picture.difference(before.picture, options.tolerance) else { return .None }
+    if found.pixels < options.min_pixels { return .None }
+    .Some(now.area_of(found.area))
+}
+
+/// Waits until the screen no longer looks like `before`. `.None` if it doesn't change in time.
+///
+/// Take `before`, then click, then wait. That way a change can't be missed, however fast it is.
+pub fn wait_for_change(before: Shot, options: WaitOptions, timeout: std.time.Duration) -> Option<Change>
+    needs { Screen, std.sys.Clock } fails { Error } {
+    let end = deadline(timeout)
+    while true {
+        let now = before.again()?
+        if now.change_since(before, options) is .Some(area) { return .Some(Change { area, shot: now }) }
+        if !pause(options, end) { return .None }
+    }
+    .None
+}
+
+/// Waits until a target has looked the same for `still_for`, such as when a page has finished loading
+/// or a menu has finished opening, and returns how it looks then. `.None` if it keeps changing.
+pub fn wait_until_still(target: Target, still_for: std.time.Duration, options: WaitOptions, timeout: std.time.Duration) -> Option<Shot>
+    needs { Screen, std.sys.Clock } fails { Error } {
+    let end = deadline(timeout)
+    let last = take(target, .{})?
+    let since = std.sys.Clock.now()
+    while true {
+        if std.sys.Clock.now() - since >= std.num.max(still_for.ns, 0).to_u64() { return .Some(last) }
+        if !pause(options, end) { return .None }
+        let now = last.again()?
+        // Compare with the first of the still pictures, so that a slow fade counts as changing.
+        if now.change_since(last, options).is_some() {
+            last = now
+            since = std.sys.Clock.now()
+        }
+    }
+    .None
+}
+
+/// Waits until a picture, such as a button cut from an earlier shot, appears. Returns where it is on
+/// the screen; click its `Rect.center`. `.None` if it doesn't appear in time.
+pub fn wait_for_picture(picture: Picture, target: Target, options: WaitOptions, timeout: std.time.Duration) -> Option<Rect>
+    needs { Screen, std.sys.Clock } fails { Error } {
+    let end = deadline(timeout)
+    while true {
+        if take(target, .{})?.find(picture, options.tolerance)? is .Some(found) { return .Some(found) }
+        if !pause(options, end) { return .None }
+    }
+    .None
+}
+
+/// Waits until a picture, such as a loading sign, is gone. False if it's still there in the end.
+pub fn wait_until_gone(picture: Picture, target: Target, options: WaitOptions, timeout: std.time.Duration) -> bool
+    needs { Screen, std.sys.Clock } fails { Error } {
+    let end = deadline(timeout)
+    while true {
+        if take(target, .{})?.find(picture, options.tolerance)?.is_none() { return true }
+        if !pause(options, end) { return false }
+    }
+    false
+}
+
+priv fn deadline(timeout: std.time.Duration) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() + std.num.max(timeout.ns, 0).to_u64()
+}
+
+/// Sleeps until the next look. False if the time is up.
+priv fn pause(options: WaitOptions, end: u64) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= end { return false }
+    // At least a millisecond, so that time moves on.
+    let wait = std.num.clamp(options.every.ns, 1000000, 60000000000)
+    std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(wait.to_u64(), end - now).to_i64() })
+    true
+}

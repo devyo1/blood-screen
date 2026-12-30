@@ -1,0 +1,138 @@
+namespace screen
+
+const RED: Color = Color { red: 200, green: 10, blue: 10 }
+const WHITE: Color = Color { red: 250, green: 250, blue: 250 }
+
+/// Letters are pixels: `r` red, `w` white, `.` see-through. Rows are separated by spaces.
+fn draw(rows: str) -> Picture {
+    let pixels: Vec<u8> = []
+    let lines = std.text.split_whitespace(rows)
+    for line in lines {
+        for i in 0..line.len() {
+            let c = if line.byte(i) == 'r' { RED } else { WHITE }
+            for part in [c.red, c.green, c.blue, if line.byte(i) == '.' { 0u8 } else { 255u8 }] { pixels.push(part) }
+        }
+    }
+    Picture { width: lines[0].len().to_u32(), height: lines.len().to_u32(), pixels }
+}
+
+fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect { Rect { x, y, width, height } }
+
+test "rectangles overlap" {
+    assert rect(0, 0, 10, 10).overlap(rect(5, 6, 10, 10)) == .Some(rect(5, 6, 5, 4))
+    assert rect(-10, -10, 10, 10).overlap(rect(0, 0, 5, 5)) == .None
+    assert rect(0, 0, 10, 10).overlap(rect(2, 2, 0, 5)) == .None
+    // Far outside the desktop, sums must not overflow.
+    assert rect(0, 0, 10, 10).overlap(rect(std.i32.MAX, 0, std.i32.MAX, 5)) == .None
+    assert rect(0, 0, 10, 10).overlap(rect(std.i32.MIN, 0, std.i32.MAX, 5)) == .None
+    assert rect(std.i32.MAX - 5, 0, 100, 10).contains(Point { x: std.i32.MAX, y: 0 })
+    assert rect(-20, -10, 21, 11).center() == (Point { x: -10, y: -5 })
+}
+
+test "a picture survives being saved" {
+    let picture = draw("wr rw rr")
+    let read = Picture.decode(picture.to_png()?)?
+    assert read == picture
+    assert read.color_at(1, 0) == .Some(RED)
+    assert read.color_at(2, 0) == .None
+    assert (try Picture.decode([1u8, 2, 3])).is_err()
+    let jpeg = Picture.decode(picture.to_jpeg(90)?)?
+    assert jpeg.width == 2 && jpeg.height == 3
+    assert (try picture.to_jpeg(0)).is_err()
+    assert (try picture.to_jpeg(101)).is_err()
+}
+
+test "pixels go in and out" {
+    let picture = draw("wr rw rr")
+    let bytes = picture.pixels().to_vec()
+    assert Picture.from_pixels(2, 3, bytes)? == picture
+    assert (try Picture.from_pixels(2, 2, picture.pixels().to_vec())).is_err()
+    assert (try Picture.from_pixels(0, 0, [])).is_err()
+}
+
+test "parts are cut out" {
+    let picture = draw("wwr wrw rww")
+    assert picture.crop(rect(1, 0, 2, 2))? == draw("wr rw")
+    assert picture.crop(picture.bounds())? == picture
+    for bad in [rect(2, 0, 2, 1), rect(-1, 0, 2, 1), rect(0, 0, 0, 1), rect(0, 3, 1, 1), rect(0, 0, 1, std.i32.MAX)] {
+        assert (try picture.crop(bad)).is_err()
+    }
+}
+
+test "pictures shrink in proportion and enlarge exactly" {
+    let wide = Picture.from_pixels(200, 100, Vec.filled<u8>(80000, 255))?
+    let small = wide.shrink_to(50)?
+    assert small.width == 50 && small.height == 25
+    assert small.color_at(20, 10) == .Some(Color { red: 255, green: 255, blue: 255 })
+    assert wide.shrink_to(200)? == wide
+    assert wide.shrink_to(5000)? == wide
+    let line = Picture.from_pixels(300, 1, Vec.filled<u8>(1200, 9))?.shrink_to(3)?
+    assert line.width == 3 && line.height == 1
+    assert (try wide.shrink_to(0)).is_err()
+    assert draw("wr rw").enlarge(2)? == draw("wwrr wwrr rrww rrww")
+    assert draw("wr").enlarge(1)? == draw("wr")
+    assert (try draw("wr").enlarge(0)).is_err()
+    assert (try wide.enlarge(64)).is_ok()
+    assert (try wide.enlarge(65)).is_err()
+}
+
+test "secrets are covered and boxes drawn" {
+    let picture = draw("wwww wwww wwww wwww")
+    picture.cover(rect(2, 2, 99, 99), RED)
+    assert picture == draw("wwww wwww wwrr wwrr")
+    picture.cover(rect(-5, -5, 2, 2), RED)
+    assert picture == draw("wwww wwww wwrr wwrr")
+    let boxed = draw("wwww wwww wwww wwww")
+    boxed.outline(rect(0, 0, 4, 3), RED, 1)
+    assert boxed == draw("rrrr rwwr rrrr wwww")
+    // Partly outside, thicker than the part, and empty.
+    let edge = draw("www www www")
+    edge.outline(rect(-1, -1, 3, 3), RED, 1)
+    assert edge == draw("wrw rrw www")
+    edge.outline(rect(0, 0, 3, 3), RED, 50)
+    assert edge == draw("rrr rrr rrr")
+    edge.outline(rect(0, 0, 0, 3), WHITE, 1)
+    assert edge == draw("rrr rrr rrr")
+}
+
+test "blank pictures are noticed" {
+    assert draw("ww ww").is_blank()
+    assert draw("r").is_blank()
+    assert !draw("ww wr").is_blank()
+    assert !draw("rw ww").is_blank()
+}
+
+test "differences are measured" {
+    let before = draw("wwww wwww wwww")
+    assert before.difference(before, 0) == .None
+    let after = draw("wwww wrww wwwr")
+    assert before.difference(after, 0) == .Some(Difference { area: rect(1, 1, 3, 2), pixels: 2 })
+    assert before.difference(after, 255) == .None
+    assert before.difference(draw("ww"), 0) == .Some(Difference { area: rect(0, 0, 4, 3), pixels: 12 })
+}
+
+test "a picture is found inside another" {
+    let screen = draw("wwwww wwrww wrrrw wwwww")
+    assert screen.find(draw("wr rr"), 0) == .Some(rect(1, 1, 2, 2))
+    assert screen.find(draw("rr rr"), 0) == .None
+    assert screen.find(screen, 0) == .Some(rect(0, 0, 5, 4))
+    assert draw("w").find(screen, 0) == .None
+    // The bottom right corner, and see-through pixels.
+    assert screen.find(draw("rw ww"), 0) == .Some(rect(3, 2, 2, 2))
+    assert screen.find(draw(".r rr"), 0) == .Some(rect(1, 1, 2, 2))
+    assert screen.find(draw(".."), 0) == .None
+}
+
+test "every place is found once" {
+    assert draw("rwrwr").find_all(draw("r"), 0) == [rect(0, 0, 1, 1), rect(2, 0, 1, 1), rect(4, 0, 1, 1)]
+    // Overlapping matches count once.
+    assert draw("rrrr").find_all(draw("rr"), 0) == [rect(0, 0, 2, 1), rect(2, 0, 2, 1)]
+    assert draw("ww").find_all(draw("r"), 0).is_empty()
+}
+
+test "tolerance allows small differences" {
+    let part = draw("wr")
+    part.pixels[4] = 205
+    assert draw("wwr").find(part, 4) == .None
+    assert draw("wwr").find(part, 5) == .Some(rect(1, 0, 2, 1))
+}

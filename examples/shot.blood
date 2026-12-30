@@ -1,0 +1,157 @@
+/// Takes screenshots from the command line.
+///
+/// ```sh
+/// blood run examples.shot.main -- list                          # monitors and windows
+/// blood run examples.shot.main -- main now.png                  # the main monitor
+/// blood run examples.shot.main -- window notepad note.png       # a window, even if covered
+/// blood run examples.shot.main -- area 0 0 400 300 part.png     # part of the screen
+/// blood run examples.shot.main -- read active                   # the text in the window in front
+/// blood run examples.shot.main -- find "Save as" main           # where some text is
+/// blood run examples.shot.main -- wait "Finished" main          # the same, for up to 30 seconds
+/// blood run examples.shot.main -- all wide.jpg --max 1600 --pointer
+/// ```
+namespace examples.shot
+
+priv const USAGE: str = "usage: shot list\n       shot read TARGET\n       shot find TEXT TARGET\n       shot wait TEXT TARGET\n       shot TARGET FILE.png|FILE.jpg [--max PIXELS] [--pointer]\ntargets: all | main | here | monitor N | active | window TEXT | visible TEXT | area X Y WIDTH HEIGHT"
+
+@derive(Eq, Show)
+struct Failed { message: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, screen.Native, screen.Screen.Live, screen.Reader.Live } {
+        try { run(std.os.args())?; 0 } catch {
+            Failed { message } => { std.sys.Stdio.eprintln(message); 1 }
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("can't write $path"); 1 }
+        }
+    }
+}
+
+fn run(args: [str]) needs { screen.Screen, screen.Reader, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if args.len() == 1 && args[0] == "list" { list()?; return }
+    if args.len() >= 2 && args[0] == "read" { read(parse_target(args[1..])?)?; return }
+    if args.len() >= 3 && args[0] == "find" { find(args[1], parse_target(args[2..])?)?; return }
+    if args.len() >= 3 && args[0] == "wait" { wait(args[1], parse_target(args[2..])?)?; return }
+    let words: Vec<str> = []
+    let options = screen.Options {}
+    let skip = false
+    for i in 0..args.len() {
+        if skip { skip = false }
+        else if args[i] == "--pointer" { options.pointer = true }
+        else if args[i] == "--max" {
+            if i + 1 >= args.len() { fail Failed { message: USAGE.clone() } }
+            options.max_side = .Some(number(args[i + 1])?.to_u32())
+            skip = true
+        }
+        else { words.push(args[i].clone()) }
+    }
+    if words.len() < 2 { fail Failed { message: USAGE.clone() } }
+    let path = words[words.len() - 1].clone()
+    words.truncate(words.len() - 1)
+    let is_jpeg = path.ends_with(".jpg") || path.ends_with(".jpeg")
+    if !is_jpeg && !path.ends_with(".png") { fail Failed { message: USAGE.clone() } }
+    if std.sys.Fs.exists(path)? { fail Failed { message: "$path already exists" } }
+    let target = parse_target(words)?
+    let shot = screen.take(target, options) catch { e => fail Failed { message: e.message() } }
+    let bytes = try { if is_jpeg { shot.picture.to_jpeg(90)? } else { shot.picture.to_png()? } } catch {
+        e => fail Failed { message: e.message() }
+    }
+    std.sys.Fs.write(path, bytes)?
+    let area = shot.area
+    std.sys.Stdio.write_out("$path: ${shot.picture.width}x${shot.picture.height}, showing ${area.width}x${area.height} at ${area.x},${area.y}\n")?
+    if shot.picture.is_blank() { std.sys.Stdio.eprintln("Every pixel is the same color. The program may draw in a way that can't be captured.") }
+}
+
+fn read(target: screen.Target) needs { screen.Screen, screen.Reader, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let lines = try { screen.take(target, .{})?.read(.{})? } catch { e => fail Failed { message: e.message() } }
+    for line in lines { std.sys.Stdio.write_out("${line.text}\n")? }
+}
+
+fn find(text: str, target: screen.Target) needs { screen.Screen, screen.Reader, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let found = try { screen.find_text(screen.take(target, .{})?.read(.{})?, text)? } catch { e => fail Failed { message: e.message() } }
+    if found.is_empty() { fail Failed { message: "can't see $text" } }
+    for area in found { std.sys.Stdio.write_out("${area.width}x${area.height} at ${area.x},${area.y}\n")? }
+}
+
+fn wait(text: str, target: screen.Target) needs { screen.Screen, screen.Reader, std.sys.Clock, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let found = screen.wait_for_text(text, target, .{}, .{}, std.time.millis(30000)) catch { e => fail Failed { message: e.message() } }
+    let .Some(area) = found else { fail Failed { message: "$text didn't appear" } }
+    std.sys.Stdio.write_out("${area.width}x${area.height} at ${area.x},${area.y}\n")?
+}
+
+fn number(text: str) -> i32 fails { Failed } {
+    std.num.parse_i32(text) catch { _ => fail Failed { message: "$text isn't a whole number" } }
+}
+
+fn parse_target(words: [str]) -> screen.Target needs { screen.Screen } fails { Failed } {
+    if words.len() == 1 && words[0] == "all" { return .Everything }
+    if words.len() == 1 && words[0] == "main" { return .MainMonitor }
+    if words.len() == 1 && words[0] == "here" { return .PointerMonitor }
+    if words.len() == 1 && words[0] == "active" { return .ActiveWindow }
+    if words.len() == 2 && words[0] == "monitor" {
+        let index = number(words[1])?
+        if index < 0 { fail Failed { message: "monitors are counted from 0" } }
+        return .Monitor { index: index.to_u64() }
+    }
+    if words.len() == 2 && words[0] == "window" { return .Window { id: window_id(words[1])? } }
+    if words.len() == 2 && words[0] == "visible" { return .WindowOnScreen { id: window_id(words[1])? } }
+    if words.len() == 5 && words[0] == "area" {
+        let area = screen.Rect { x: number(words[1])?, y: number(words[2])?, width: number(words[3])?, height: number(words[4])? }
+        return .Area { area }
+    }
+    fail Failed { message: USAGE.clone() }
+}
+
+fn window_id(text: str) -> u64 needs { screen.Screen } fails { Failed } {
+    let found = screen.find_window(text) catch { e => fail Failed { message: e.message() } }
+    let .Some(window) = found else { fail Failed { message: "no window mentions $text" } }
+    window.id
+}
+
+fn list() needs { screen.Screen, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let monitors = screen.Screen.monitors() catch { e => fail Failed { message: e.message() } }
+    let windows = screen.Screen.windows() catch { e => fail Failed { message: e.message() } }
+    for i in 0..monitors.len() {
+        let a = monitors[i].area
+        std.sys.Stdio.write_out("monitor $i: ${a.width}x${a.height} at ${a.x},${a.y}, ${monitors[i].scale_percent}%\n")?
+    }
+    for w in windows {
+        let note = if w.minimized { " (minimized)" } else if w.protected { " (protected)" } else { "" }
+        std.sys.Stdio.write_out("window: ${w.program}: ${w.title}$note\n")?
+    }
+}
+
+/// Why `run` refused, or nothing if it didn't.
+priv fn refusal(args: [str]) -> str needs { screen.Screen, screen.Reader, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    try { run(args)?; "" } catch { Failed { message } => message, std.sys.IoError { path, .. } => path }
+}
+
+test "a part of the screen is saved, and never over another file" {
+    provide { screen.Fake, std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        run(["area", "10", "20", "30", "40", "a.png"])?
+        let saved = screen.Picture.decode(std.sys.Fs.read("a.png")?)?
+        assert saved.width == 30 && saved.height == 40
+        assert refusal(["main", "a.png"]) == "a.png already exists"
+        run(["main", "b.jpg", "--max", "100", "--pointer"])?
+        assert screen.Picture.decode(std.sys.Fs.read("b.jpg")?)?.width == 100
+    }
+}
+
+test "text is read and found" {
+    provide { screen.Fake, std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        screen.FakeControl.write("Save as", 10, 20)
+        run(["read", "main"])?
+        run(["find", "as", "main"])?
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "Save as\n16x12 at 50,20\n"
+        run(["wait", "save", "main"])?
+        assert refusal(["wait", "Open", "main"]) == "Open didn't appear"
+        assert refusal(["find", "Open", "main"]) == "can't see Open"
+    }
+}
+
+test "mistakes are explained" {
+    provide { screen.Fake, std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        for bad in ["", "main", "main a.txt", "main a.png --max", "area 1 2 3 a.png", "area 1 2 3 x a.png", "window nothing a.png", "monitor -1 a.png", "monitor 9 a.png"] {
+            assert !refusal(std.text.split_whitespace(bad)).is_empty()
+        }
+    }
+}

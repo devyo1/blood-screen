@@ -1,0 +1,66 @@
+namespace screen
+
+fn line(text: str) -> TextLine {
+    let words: Vec<TextWord> = []
+    let x = 0
+    for word in std.text.split_whitespace(text) {
+        let width = word.len().to_i32() * 10
+        words.push(TextWord { text: word.clone(), area: rect(x, 0, width, 12) })
+        x += width + 10
+    }
+    line_of(words)
+}
+
+test "whole words are found, whatever surrounds them" {
+    let lines = [line("Don't Save Saved (save as...) Cancel")]
+    assert find_text(lines, "save")? == [rect(60, 0, 40, 12), rect(170, 0, 50, 12)]
+    assert find_text(lines, "Save  As")? == [rect(170, 0, 120, 12)]
+    assert find_text(lines, "don't save")? == [rect(0, 0, 100, 12)]
+    assert find_text(lines, "cance")?.is_empty()
+    assert find_text(lines, "as cancel")?.is_empty()
+    assert (try find_text(lines, "  ")).is_err()
+    assert find_text([], "save")?.is_empty()
+}
+
+test "punctuation counts when asked for" {
+    assert find_text([line("C C++")], "c++")? == [rect(20, 0, 30, 12)]
+    assert find_text([line("a + b")], "+")? == [rect(20, 0, 10, 12)]
+    assert find_text([line("Café déjà")], "CAFÉ")?.len() == 1
+}
+
+test "letters that look alike match only if nothing better does" {
+    assert find_text([line("0rder l0473")], "order 10473")?.len() == 1
+    assert find_text([line("lO IO 10")], "10")? == [rect(60, 0, 20, 12)]
+}
+
+test "words split by the reader still match" {
+    assert find_text([line("Note pad Mail")], "notepad")? == [rect(0, 0, 80, 12)]
+}
+
+test "text is read with its place on the screen" {
+    provide { Fake } {
+        FakeControl.set_monitors(three_monitors())
+        FakeControl.write("Send now", -100, 40)
+        FakeControl.write("Hello", -100, 10)
+        let shot = take(.Monitor { index: 1 }, .{})?
+        let lines = shot.read(.{})?
+        assert [l.text.clone() for l in lines] == ["Hello", "Send now"]
+        assert lines[1].words[1] == (TextWord { text: "now", area: rect(-60, 40, 24, 12) })
+        assert shot.find_text("now", .{})? == .Some(rect(-60, 40, 24, 12))
+        assert shot.find_text("later", .{})? == .None
+        assert take(.MainMonitor, .{})?.read(.{})?.is_empty()
+        assert (try shot.read(.{ language: .Some("tlh") })) == .Err(.NoLanguage)
+    }
+}
+
+test "text is waited for" {
+    provide { Fake, std.sys.Clock.Test } {
+        let spot = Target.Area { area: rect(100, 200, 200, 60) }
+        assert wait_for_text("Done", spot, .{}, .{}, ms(200))? == .None
+        let seen = FakeControl.reads()
+        FakeControl.write_after(FakeControl.captures() + 3, "All done!", 120, 215)
+        assert wait_for_text("done", spot, .{}, .{}, ms(5000))? == .Some(rect(152, 215, 40, 12))
+        // Once at the start and once after the change, not with every look.
+        assert FakeControl.reads() == seen + 2
+    }
+}

@@ -1,0 +1,283 @@
+namespace screen
+
+/// A color, each part from 0 to 255.
+@derive(Copy, Eq, Show)
+pub struct Color { pub red: u8, pub green: u8, pub blue: u8 }
+
+/// A picture in memory. Places in it are counted from its top left corner.
+@derive(Eq)
+pub struct Picture {
+    pub width: u32
+    pub height: u32
+    // Four bytes a pixel: red, green, blue, and how solid it is.
+    priv pixels: Vec<u8>
+}
+
+/// Only the size: the pixels would fill the terminal.
+impl Show for Picture {
+    fn show(picture: Picture, mut s: str) { s.push("Picture ${picture.width}x${picture.height}") }
+}
+
+priv const NOT_INSIDE: str = "this part isn't inside the picture"
+
+priv const EMPTY_OR_LARGE: str = "this picture is empty or too large"
+
+/// Makes a picture from four bytes a pixel, top row first: red, green, blue, and 255 for solid.
+pub fn Picture.from_pixels(width: u32, height: u32, move pixels: Vec<u8>) -> Picture fails { Error } {
+    if width == 0 || height == 0 || width > 65535 || height > 65535 || pixels.len() != width.to_u64() * height.to_u64() * 4 {
+        fail .Invalid { message: "a picture needs a size, and four bytes for each pixel" }
+    }
+    Picture { width, height, pixels }
+}
+
+/// The bytes `Picture.from_pixels` takes.
+pub fn Picture.pixels(picture: Picture) -> [u8] from { picture } { picture.pixels.view_of() }
+
+/// Reads a PNG, JPEG, BMP, GIF or WebP file's bytes.
+pub fn Picture.decode(bytes: [u8]) -> Picture fails { Error } {
+    try {
+        let made = image.decode(bytes, image.Caps {})?
+        Picture { width: made.w, height: made.h, pixels: made.pixels.clone() }
+    } catch { _ => fail Error.Invalid { message: "this isn't a picture that can be read" } }
+}
+
+priv fn to_image(picture: Picture) -> image.Image {
+    image.Image { w: picture.width, h: picture.height, pixels: picture.pixels.clone() }
+}
+
+/// The picture as a PNG file's bytes. Nothing is lost, so use it for text and for `find`.
+pub fn Picture.to_png(picture: Picture) -> Vec<u8> fails { Error } {
+    try { image.png_encode(to_image(picture))? } catch { _ => fail Error.Invalid { message: EMPTY_OR_LARGE.clone() } }
+}
+
+/// The picture as a JPEG file's bytes, with a quality from 1 to 100. Smaller, but text gets blurry.
+pub fn Picture.to_jpeg(picture: Picture, quality: u32) -> Vec<u8> fails { Error } {
+    if quality < 1 || quality > 100 { fail .Invalid { message: "quality must be from 1 to 100" } }
+    try { image.jpeg_encode(to_image(picture), quality)? } catch { _ => fail Error.Invalid { message: EMPTY_OR_LARGE.clone() } }
+}
+
+/// The color at a place, or `.None` outside the picture.
+pub fn Picture.color_at(picture: Picture, x: u32, y: u32) -> Option<Color> {
+    if x >= picture.width || y >= picture.height { return .None }
+    let at = (y.to_u64() * picture.width.to_u64() + x.to_u64()) * 4
+    .Some(Color { red: picture.pixels[at], green: picture.pixels[at + 1], blue: picture.pixels[at + 2] })
+}
+
+/// Whether every pixel has the same color. A picture of a game or video that comes out blank usually
+/// means the program draws in a way that can't be captured.
+pub fn Picture.is_blank(picture: Picture) -> bool {
+    let bytes: [u8] = picture.pixels
+    // The same from start to end as one pixel later means they are all alike.
+    bytes.len() < 8 || std.bytes.eq(bytes[4..], bytes[..bytes.len() - 4])
+}
+
+/// The rectangle around the whole picture.
+pub fn Picture.bounds(picture: Picture) -> Rect {
+    Rect { x: 0, y: 0, width: picture.width.to_i32(), height: picture.height.to_i32() }
+}
+
+/// Part of the picture. All of it must be inside.
+pub fn Picture.crop(picture: Picture, part: Rect) -> Picture fails { Error } {
+    if part.width <= 0 || part.height <= 0 || picture.bounds().overlap(part) != .Some(part) {
+        fail .Invalid { message: NOT_INSIDE.clone() }
+    }
+    let wide = part.width.to_u64() * 4
+    let pixels = Vec.with_capacity<u8>(wide * part.height.to_u64())
+    let from: [u8] = picture.pixels
+    for row in 0..part.height.to_u64() {
+        let start = ((part.y.to_u64() + row) * picture.width.to_u64() + part.x.to_u64()) * 4
+        pixels.push_bytes(from[start..start + wide])
+    }
+    Picture { width: part.width.to_u32(), height: part.height.to_u32(), pixels }
+}
+
+/// The picture made smaller so neither side is longer than `most`, keeping its shape. A picture that
+/// already fits stays as it is.
+pub fn Picture.shrink_to(picture: Picture, most: u32) -> Picture fails { Error } {
+    if most == 0 { fail .Invalid { message: "a picture can't shrink to nothing" } }
+    let longest = std.num.max(picture.width, picture.height).to_u64()
+    if longest <= most.to_u64() { return picture.clone() }
+    let width = std.num.max((picture.width.to_u64() * most.to_u64() + longest / 2) / longest, 1).to_u32()
+    let height = std.num.max((picture.height.to_u64() * most.to_u64() + longest / 2) / longest, 1).to_u32()
+    try {
+        let made = image.resize(to_image(picture), width, height)?
+        Picture { width: made.w, height: made.h, pixels: made.pixels.clone() }
+    } catch { _ => fail Error.Invalid { message: EMPTY_OR_LARGE.clone() } }
+}
+
+/// The picture with each pixel repeated `times` across and down, to see small things clearly.
+pub fn Picture.enlarge(picture: Picture, times: u32) -> Picture fails { Error } {
+    if times == 0 || times > 64 || std.num.max(picture.width, picture.height).to_u64() * times.to_u64() > 16384 {
+        fail .Invalid { message: "a picture can be enlarged up to 64 times, and up to 16384 pixels a side" }
+    }
+    let width = picture.width * times
+    let pixels = Vec.with_capacity<u8>(width.to_u64() * 4 * (picture.height * times).to_u64())
+    let from: [u8] = picture.pixels
+    for y in 0..picture.height.to_u64() {
+        let row = Vec.with_capacity<u8>(width.to_u64() * 4)
+        for x in 0..picture.width.to_u64() {
+            let at = (y * picture.width.to_u64() + x) * 4
+            for _ in 0..times { row.push_bytes(from[at..at + 4]) }
+        }
+        for _ in 0..times { pixels.push_bytes(row) }
+    }
+    Picture { width, height: picture.height * times, pixels }
+}
+
+/// Paints over part of the picture, such as a password, before you save or send it. Any of it that is
+/// outside the picture is ignored.
+pub fn Picture.cover(mut picture: Picture, part: Rect, color: Color) {
+    let .Some(inside) = picture.bounds().overlap(part) else { return }
+    let wide = picture.width.to_u64()
+    for y in inside.y..inside.y + inside.height {
+        for x in inside.x..inside.x + inside.width {
+            let at = (y.to_u64() * wide + x.to_u64()) * 4
+            picture.pixels[at] = color.red
+            picture.pixels[at + 1] = color.green
+            picture.pixels[at + 2] = color.blue
+            picture.pixels[at + 3] = 255
+        }
+    }
+}
+
+/// Draws a box just inside the edges of a part, to point something out.
+pub fn Picture.outline(mut picture: Picture, part: Rect, color: Color, thickness: u32) {
+    let thick = std.num.min(thickness, 65535).to_i32()
+    if part.width <= 0 || part.height <= 0 || thick == 0 { return }
+    let across = std.num.min(thick, part.width)
+    let down = std.num.min(thick, part.height)
+    picture.cover(Rect { height: down, ..part }, color)
+    picture.cover(Rect { y: part.y + part.height - down, height: down, ..part }, color)
+    picture.cover(Rect { width: across, ..part }, color)
+    picture.cover(Rect { x: part.x + part.width - across, width: across, ..part }, color)
+}
+
+/// How two pictures differ.
+@derive(Copy, Eq, Show)
+pub struct Difference {
+    /// The rectangle around every pixel that differs.
+    pub area: Rect
+    /// How many pixels differ.
+    pub pixels: u64
+}
+
+/// How another picture of the same size differs, or `.None` if it doesn't. Each of a pixel's three
+/// colors may differ by `tolerance`. Pictures of different sizes differ everywhere.
+pub fn Picture.difference(picture: Picture, other: Picture, tolerance: u8) -> Option<Difference> {
+    if picture.width != other.width || picture.height != other.height {
+        return .Some(Difference { area: picture.bounds(), pixels: picture.width.to_u64() * picture.height.to_u64() })
+    }
+    let a: [u8] = picture.pixels
+    let b: [u8] = other.pixels
+    let wide = picture.width.to_u64() * 4
+    let most = tolerance.to_i32()
+    let count: u64 = 0
+    let left = picture.width.to_u64()
+    let right: u64 = 0
+    let top: u64 = 0
+    let bottom: u64 = 0
+    for y in 0..picture.height.to_u64() {
+        let row = y * wide
+        // Most rows are the same, and comparing them whole is much faster.
+        if !std.bytes.eq(a[row..row + wide], b[row..row + wide]) {
+            for x in 0..picture.width.to_u64() {
+                if !same_pixel(a, row + x * 4, b, row + x * 4, most) {
+                    if count == 0 { top = y }
+                    bottom = y
+                    left = std.num.min(left, x)
+                    right = std.num.max(right, x)
+                    count += 1
+                }
+            }
+        }
+    }
+    if count == 0 { return .None }
+    let area = Rect { x: left.to_i32(), y: top.to_i32(), width: (right - left + 1).to_i32(), height: (bottom - top + 1).to_i32() }
+    .Some(Difference { area, pixels: count })
+}
+
+/// Where `part` first appears, from the top. Each of a pixel's three colors may differ by
+/// `tolerance`. See-through pixels in `part` match anything.
+pub fn Picture.find(picture: Picture, part: Picture, tolerance: u8) -> Option<Rect> {
+    let found = search(picture, part, tolerance, 1)
+    if found.is_empty() { .None } else { .Some(found[0]) }
+}
+
+/// Every place `part` appears, from the top, leaving out any that overlap an earlier one.
+pub fn Picture.find_all(picture: Picture, part: Picture, tolerance: u8) -> Vec<Rect> {
+    search(picture, part, tolerance, std.u64.MAX)
+}
+
+priv fn search(picture: Picture, part: Picture, tolerance: u8, limit: u64) -> Vec<Rect> {
+    let found: Vec<Rect> = []
+    if part.width > picture.width || part.height > picture.height { return found }
+    let .Some(probe) = telling_pixel(part) else { return found }
+    let screen: [u8] = picture.pixels
+    let want: [u8] = part.pixels
+    let wide = picture.width.to_u64() * 4
+    let part_wide = part.width.to_u64() * 4
+    let most = tolerance.to_i32()
+    let probe_at = probe.1 * part_wide + probe.0 * 4
+    for y in 0..=(picture.height - part.height).to_u64() {
+        for x in 0..=(picture.width - part.width).to_u64() {
+            // Most places fail on this one pixel, so the rest is rarely looked at.
+            if same_pixel(screen, (y + probe.1) * wide + (x + probe.0) * 4, want, probe_at, most) {
+                let place = Rect { x: x.to_i32(), y: y.to_i32(), width: part.width.to_i32(), height: part.height.to_i32() }
+                if same_area(screen, y * wide + x * 4, wide, part, part_wide, most) && !touches(found, place) {
+                    found.push(place)
+                    if found.len() >= limit { return found }
+                }
+            }
+        }
+    }
+    found
+}
+
+priv fn touches(found: [Rect], place: Rect) -> bool {
+    for one in found { if one.overlap(place).is_some() { return true } }
+    false
+}
+
+priv fn same_area(screen: [u8], from: u64, wide: u64, part: Picture, part_wide: u64, most: i32) -> bool {
+    let want: [u8] = part.pixels
+    for row in 0..part.height.to_u64() {
+        for column in 0..part.width.to_u64() {
+            let at = row * part_wide + column * 4
+            if want[at + 3] >= 128 && !same_pixel(screen, from + row * wide + column * 4, want, at, most) { return false }
+        }
+    }
+    true
+}
+
+priv fn same_pixel(a: [u8], i: u64, b: [u8], j: u64, most: i32) -> bool {
+    gap(a[i], b[j]) <= most && gap(a[i + 1], b[j + 1]) <= most && gap(a[i + 2], b[j + 2]) <= most
+}
+
+priv fn gap(a: u8, b: u8) -> i32 {
+    let by = a.to_i32() - b.to_i32()
+    if by < 0 { -by } else { by }
+}
+
+/// The solid pixel least like the first solid one, which is usually background. Looking for it first
+/// is much faster. `.None` if the picture is entirely see-through.
+priv fn telling_pixel(part: Picture) -> Option<(u64, u64)> {
+    let first: Option<u64> = .None
+    let best: Option<(u64, u64)> = .None
+    let best_by: i32 = -1
+    let pixels: [u8] = part.pixels
+    for y in 0..part.height.to_u64() {
+        for x in 0..part.width.to_u64() {
+            let at = (y * part.width.to_u64() + x) * 4
+            if pixels[at + 3] >= 128 {
+                let base = first ?? at
+                first = .Some(base)
+                let by = gap(pixels[at], pixels[base]) + gap(pixels[at + 1], pixels[base + 1]) + gap(pixels[at + 2], pixels[base + 2])
+                if by > best_by {
+                    best_by = by
+                    best = .Some((x, y))
+                }
+            }
+        }
+    }
+    best
+}

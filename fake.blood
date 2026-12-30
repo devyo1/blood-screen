@@ -1,0 +1,238 @@
+namespace screen
+
+@derive(Eq)
+priv struct Painted { picture: Picture, x: i32, y: i32, after: u64 }
+
+@derive(Eq)
+priv struct WindowPicture { id: u64, picture: Picture }
+
+priv struct FakeState {
+    monitors: Vec<Monitor>
+    windows: Vec<Window>
+    window_pictures: Vec<WindowPicture>
+    painted: Vec<Painted>
+    pointer: Point
+    captures: u64
+    error: Option<Error>
+    copied: Option<Picture>
+    written: Vec<str>
+    reads: u64
+}
+
+priv const FAKE_AREA: Rect = Rect { x: 0, y: 0, width: 1920, height: 1080 }
+
+priv fn fake_empty() -> FakeState {
+    FakeState {
+        monitors: [Monitor { area: FAKE_AREA, usable: FAKE_AREA, scale_percent: 100 }],
+        windows: [], window_pictures: [], painted: [], pointer: Point { x: 0, y: 0 }, captures: 0, error: .None, copied: .None,
+        written: [], reads: 0,
+    }
+}
+
+/// The state behind `Fake`. Tests drive it with the functions in the first group.
+pub shareable service FakeControl {
+    /// Sets the monitors, the main one first. There is one of 1920 by 1080 to begin with.
+    fn set_monitors(monitors: [Monitor])
+    /// Sets the open windows, front to back. One without a title stands for a menu.
+    fn set_windows(windows: [Window])
+    /// Sets how a window looks without what covers it. Otherwise it looks like the screen there.
+    fn set_window_picture(window_id: u64, picture: Picture)
+    /// Shows a picture with its top left corner here. The rest of the screen is black.
+    fn paint(picture: Picture, x: i32, y: i32)
+    /// Like `paint`, but only once the program has taken this many pictures, for testing `wait_for_change`
+    /// and the like.
+    fn paint_after(captures: u64, picture: Picture, x: i32, y: i32)
+    /// Shows a line of text that `Reader` can read, with its top left corner here. Each byte is 8
+    /// pixels wide and 12 high. To a person it looks like colored stripes.
+    fn write(text: str, x: i32, y: i32)
+    /// Like `write`, but only once the program has taken this many pictures.
+    fn write_after(captures: u64, text: str, x: i32, y: i32)
+    /// Moves the pointer. It isn't drawn.
+    fn set_pointer(x: i32, y: i32)
+    /// Makes the next picture fail with `error`.
+    fn fail_next(error: Error)
+    /// How many pictures the program has taken.
+    fn captures() -> u64
+    /// How many times the program has read text.
+    fn reads() -> u64
+    /// The last picture put on the clipboard.
+    fn copied() -> Option<Picture>
+
+    /// Used by the fake layers.
+    fn all_monitors() -> Vec<Monitor>
+    /// Used by the fake layers.
+    fn all_windows() -> Vec<Window>
+    /// Used by the fake layers.
+    fn pointer_at() -> Point
+    /// Used by the fake layers: counts a picture, and fails if `fail_next` said so.
+    fn count_capture() fails { Error }
+    /// Used by the fake layers: what an area shows.
+    fn look(area: Rect) -> Picture
+    /// Used by the fake layers: what `set_window_picture` set.
+    fn window_picture(window_id: u64) -> Option<Picture>
+    /// Used by the fake layers: counts a reading, and returns every line written.
+    fn take_written() -> Vec<str>
+    /// Used by the fake layers.
+    fn copy(picture: Picture)
+}
+
+priv fn fake_look(s: FakeState, area: Rect) -> Picture {
+    let shown = Picture {
+        width: area.width.to_u32(), height: area.height.to_u32(),
+        pixels: Vec.filled<u8>(area.width.to_u64() * area.height.to_u64() * 4, 0),
+    }
+    shown.cover(shown.bounds(), Color { red: 0, green: 0, blue: 0 })
+    for one in s.painted {
+        if one.after < s.captures {
+            let place = Rect { x: one.x, y: one.y, width: one.picture.width.to_i32(), height: one.picture.height.to_i32() }
+            if place.overlap(area) is .Some(seen) {
+                let wide = seen.width.to_u64() * 4
+                for y in seen.y..seen.y + seen.height {
+                    let from = ((y - one.y).to_u64() * one.picture.width.to_u64() + (seen.x - one.x).to_u64()) * 4
+                    let to = ((y - area.y).to_u64() * shown.width.to_u64() + (seen.x - area.x).to_u64()) * 4
+                    shown.pixels.copy_from_slice(to, one.picture.pixels, from, wide)
+                }
+            }
+        }
+    }
+    shown
+}
+
+priv fn fake_write(mut s: FakeState, after: u64, text: str, x: i32, y: i32) {
+    s.painted.push(Painted { picture: fake_writing(text), x, y, after })
+    if !s.written.contains(text) { s.written.push(text.clone()) }
+}
+
+/// Text as a picture no other text has: each byte's stripe has the byte as its red.
+priv fn fake_writing(text: str) -> Picture {
+    let row: Vec<u8> = []
+    for i in 0..text.len() {
+        for part in 0u8..8 { for one in [text.byte(i), part * 30, 77u8, 255u8] { row.push(one) } }
+    }
+    let pixels: Vec<u8> = []
+    for _ in 0..12 { pixels.push_bytes(row) }
+    Picture { width: (text.len() * 8).to_u32(), height: 12, pixels }
+}
+
+/// Fresh fake state for each `provide`.
+pub layer FakeControl.Memory: FakeControl {
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex<FakeState>(fake_empty())
+    fn set_monitors(monitors: [Monitor]) { std.sync.Shared.with_mutex(state) { mut s => s.monitors = [m for m in monitors] } }
+    fn set_windows(windows: [Window]) { std.sync.Shared.with_mutex(state) { mut s => s.windows = [w.clone() for w in windows] } }
+    fn set_window_picture(window_id: u64, picture: Picture) {
+        std.sync.Shared.with_mutex(state) { mut s => {
+            s.window_pictures.retain { p => p.id != window_id }
+            s.window_pictures.push(WindowPicture { id: window_id, picture: picture.clone() })
+        } }
+    }
+    fn paint(picture: Picture, x: i32, y: i32) {
+        std.sync.Shared.with_mutex(state) { mut s => s.painted.push(Painted { picture: picture.clone(), x, y, after: 0 }) }
+    }
+    fn paint_after(captures: u64, picture: Picture, x: i32, y: i32) {
+        std.sync.Shared.with_mutex(state) { mut s => s.painted.push(Painted { picture: picture.clone(), x, y, after: captures }) }
+    }
+    fn write(text: str, x: i32, y: i32) {
+        std.sync.Shared.with_mutex(state) { mut s => fake_write(mut s, 0, text, x, y) }
+    }
+    fn write_after(captures: u64, text: str, x: i32, y: i32) {
+        std.sync.Shared.with_mutex(state) { mut s => fake_write(mut s, captures, text, x, y) }
+    }
+    fn reads() -> u64 { std.sync.Shared.with_mutex(state) { mut s => s.reads } }
+    fn take_written() -> Vec<str> { std.sync.Shared.with_mutex(state) { mut s => { s.reads += 1; s.written.clone() } } }
+    fn set_pointer(x: i32, y: i32) { std.sync.Shared.with_mutex(state) { mut s => s.pointer = Point { x, y } } }
+    fn fail_next(error: Error) { std.sync.Shared.with_mutex(state) { mut s => s.error = .Some(error.clone()) } }
+    fn captures() -> u64 { std.sync.Shared.with_mutex(state) { mut s => s.captures } }
+    fn copied() -> Option<Picture> { std.sync.Shared.with_mutex(state) { mut s => s.copied.clone() } }
+    fn all_monitors() -> Vec<Monitor> { std.sync.Shared.with_mutex(state) { mut s => s.monitors.clone() } }
+    fn all_windows() -> Vec<Window> { std.sync.Shared.with_mutex(state) { mut s => s.windows.clone() } }
+    fn pointer_at() -> Point { std.sync.Shared.with_mutex(state) { mut s => s.pointer } }
+    fn count_capture() fails { Error } {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if std.mem.take(mut s.error) is .Some(e) { fail e.clone() }
+            s.captures += 1
+        }
+    }
+    fn look(area: Rect) -> Picture { std.sync.Shared.with_mutex(state) { mut s => fake_look(s, area) } }
+    fn window_picture(window_id: u64) -> Option<Picture> {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            for p in s.window_pictures { if p.id == window_id { return .Some(p.picture.clone()) } }
+            .None
+        }
+    }
+    fn copy(picture: Picture) { std.sync.Shared.with_mutex(state) { mut s => s.copied = .Some(picture.clone()) } }
+}
+
+/// A screen that shows what `FakeControl` painted.
+pub layer Screen.Fake: Screen needs { FakeControl } {
+    fn monitors() -> Vec<Monitor> fails { Error } { FakeControl.all_monitors() }
+    fn windows() -> Vec<Window> fails { Error } { [w.clone() for w in FakeControl.all_windows() if !w.title.is_empty()] }
+    fn window(id: u64) -> Option<Window> fails { Error } {
+        for window in FakeControl.all_windows() { if window.id == id { return .Some(window.clone()) } }
+        .None
+    }
+    fn window_at(at: Point) -> Option<Window> fails { Error } {
+        for window in FakeControl.all_windows() {
+            if !window.minimized && window.area.contains(at) { return .Some(window.clone()) }
+        }
+        .None
+    }
+    fn active() -> u64 fails { Error } {
+        for window in FakeControl.all_windows() { if !window.minimized { return window.id } }
+        fail .NoWindow
+    }
+    fn pointer() -> Point fails { Error } { FakeControl.pointer_at() }
+    fn capture(area: Rect, _with_pointer: bool) -> Picture fails { Error } {
+        check_size(area)?
+        let monitors = FakeControl.all_monitors()
+        if monitors.is_empty() { fail .Blocked }
+        let all = monitors[0].area
+        for monitor in monitors { all = around(all, monitor.area) }
+        if all.overlap(area) != .Some(area) { fail .OffScreen }
+        FakeControl.count_capture()?
+        FakeControl.look(area)
+    }
+    fn capture_window(window_id: u64, _with_pointer: bool) -> (Picture, Rect) fails { Error } {
+        for window in FakeControl.all_windows() {
+            if window.id == window_id {
+                if window.minimized { fail .Minimized }
+                if window.protected { fail .Protected }
+                FakeControl.count_capture()?
+                let picture = FakeControl.window_picture(window_id) ?? FakeControl.look(window.area)
+                let area = Rect { width: picture.width.to_i32(), height: picture.height.to_i32(), ..window.area }
+                return (picture, area)
+            }
+        }
+        fail .NoWindow
+    }
+}
+
+/// Reads what `FakeControl.write` wrote, in English only, and never makes mistakes.
+pub layer Reader.Fake: Reader needs { FakeControl } {
+    fn read(picture: Picture, options: ReadOptions) -> Vec<TextLine> fails { Error } {
+        if options.language is .Some(tag) { if tag != "en-US" { fail .NoLanguage } }
+        let lines: Vec<TextLine> = []
+        for text in FakeControl.take_written() {
+            for at in picture.find_all(fake_writing(text), 0) {
+                let words: Vec<TextWord> = []
+                let x = at.x
+                for word in text.split(" ") {
+                    let width = word.len().to_i32() * 8
+                    if width > 0 { words.push(TextWord { text: word.clone(), area: Rect { x, width, ..at } }) }
+                    x += width + 8
+                }
+                if !words.is_empty() { lines.push(line_of(words)) }
+            }
+        }
+        lines.sort_by({ (a: TextLine, b: TextLine) -> Ordering => if a.area.y == b.area.y { a.area.x.cmp(b.area.x) } else { a.area.y.cmp(b.area.y) } })
+        lines
+    }
+    fn languages() -> Vec<str> fails { Error } { ["en-US"] }
+}
+
+/// A clipboard of its own, so tests never touch yours.
+pub layer Clipboard.Fake: Clipboard needs { FakeControl } {
+    fn write(picture: Picture) fails { Error } { FakeControl.copy(picture) }
+}
+
+/// Everything fake at once: `provide { screen.Fake } { ... }`. Your real screen is never read.
+pub layer Fake = { FakeControl.Memory, Screen.Fake, Reader.Fake, Clipboard.Fake }

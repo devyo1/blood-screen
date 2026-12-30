@@ -1,0 +1,13 @@
+# Changelog
+
+## 0.1.0
+
+- `take` captures all monitors, one monitor, an area, or a window even when it's covered, with or without the pointer.
+- `Screen.window_at` tells which window a click would reach, and `Window.owner` which window a dialog belongs to.
+- `Shot` turns places in a picture into places on the screen, also after shrinking.
+- `wait_for_change`, `wait_until_still`, `wait_for_picture` and `wait_until_gone`.
+- `Shot.read`, `find_text` and `wait_for_text` read text on the screen, offline, with Windows' own reader.
+- Pictures can be cut, shrunk, enlarged, covered, outlined, compared, searched, saved as PNG or JPEG, and copied to the clipboard.
+- Locked screens and minimized, protected, closed or stuck windows are reported as errors.
+- `screen.Fake` replaces all of it in tests.
+- Works on Windows 10 and is meant for 11 too.

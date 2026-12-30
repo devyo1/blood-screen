@@ -1,0 +1,111 @@
+namespace screen
+
+/// Three monitors: the main one, one to its left and one above, off center.
+fn three_monitors() -> Vec<Monitor> {
+    [Monitor { area, usable: Rect { height: area.height - 40, ..area }, scale_percent: 100 }
+        for area in [rect(0, 0, 192, 108), rect(-192, 0, 192, 108), rect(-67, -108, 192, 108)]]
+}
+
+fn notes(area: Rect) -> Window { Window { id: 7, title: "Notes", program: "notes.exe", area, minimized: false, protected: false, owner: 7 } }
+
+test "monitors are chosen" {
+    provide { Fake } {
+        FakeControl.set_monitors(three_monitors())
+        FakeControl.paint(draw("r"), -192, 0)
+        FakeControl.set_pointer(-70, 20)
+        assert take(.MainMonitor, .{})?.area == rect(0, 0, 192, 108)
+        assert take(.Monitor { index: 2 }, .{})?.area == rect(-67, -108, 192, 108)
+        let here = take(.PointerMonitor, .{})?
+        assert here.area == rect(-192, 0, 192, 108)
+        assert here.picture.color_at(0, 0) == .Some(RED)
+        let all = take(.Everything, .{})?
+        assert all.area == rect(-192, -108, 384, 216)
+        assert all.picture.color_at(0, 108) == .Some(RED)
+        assert (try take(.Monitor { index: 3 }, .{})).is_err()
+    }
+}
+
+test "areas past the edge are trimmed, and ones off the desktop refused" {
+    provide { Fake } {
+        FakeControl.set_monitors(three_monitors())
+        assert take(.Area { area: rect(180, 100, 50, 50) }, .{})?.area == rect(180, 100, 12, 8)
+        assert take(.Area { area: rect(-10, 10, 20, 20) }, .{})?.area == rect(-10, 10, 20, 20)
+        assert (try take(.Area { area: rect(500, 0, 10, 10) }, .{})) == .Err(.OffScreen)
+        // Inside the rectangle around the monitors, but on none of them.
+        assert (try take(.Area { area: rect(-190, -100, 10, 10) }, .{})) == .Err(.OffScreen)
+        assert (try take(.Area { area: rect(0, 0, 0, 10) }, .{})).is_err()
+        assert (try take(.Area { area: rect(std.i32.MAX, 0, std.i32.MAX, 10) }, .{})) == .Err(.OffScreen)
+        FakeControl.set_monitors([])
+        assert (try take(.Everything, .{})) == .Err(.Blocked)
+    }
+}
+
+test "a window is seen alone or as it is on the screen" {
+    provide { Fake } {
+        FakeControl.set_windows([notes(rect(10, 20, 2, 1))])
+        FakeControl.set_window_picture(7, draw("rw"))
+        FakeControl.paint(draw("ww"), 10, 20)
+        let alone = take(.Window { id: 7 }, .{})?
+        assert alone.picture == draw("rw") && alone.area == rect(10, 20, 2, 1)
+        assert take(.ActiveWindow, .{})?.picture == draw("rw")
+        assert take(.WindowOnScreen { id: 7 }, .{})?.picture == draw("ww")
+        assert find_window("NOTES")?.is_some() && find_window("mail")?.is_none()
+        assert (try take(.Window { id: 8 }, .{})) == .Err(.NoWindow)
+        assert (try take(.WindowOnScreen { id: 8 }, .{})) == .Err(.NoWindow)
+        FakeControl.set_windows([Window { protected: true, ..notes(rect(10, 20, 2, 1)) }])
+        assert (try take(.Window { id: 7 }, .{})) == .Err(.Protected)
+        FakeControl.set_windows([Window { minimized: true, ..notes(rect(10, 20, 2, 1)) }])
+        assert (try take(.Window { id: 7 }, .{})) == .Err(.Minimized)
+        assert (try take(.WindowOnScreen { id: 7 }, .{})) == .Err(.Minimized)
+        assert (try take(.ActiveWindow, .{})) == .Err(.NoWindow)
+    }
+}
+
+test "the window at a place is the one in front there" {
+    provide { Fake } {
+        FakeControl.set_windows([Window { id: 9, title: "", ..notes(rect(50, 50, 10, 10)) }, notes(rect(0, 0, 100, 100))])
+        assert Screen.window_at(Point { x: 55, y: 55 })?.map { move w => w.id } == .Some(9)
+        assert Screen.window_at(Point { x: 5, y: 5 })?.map { move w => w.id } == .Some(7)
+        assert Screen.window_at(Point { x: 500, y: 5 })?.is_none()
+        assert Screen.windows()?.len() == 1 && Screen.window(9)?.is_some() && Screen.window(3)?.is_none()
+    }
+}
+
+test "places in a picture become places on the screen, also when shrunk" {
+    provide { Fake } {
+        FakeControl.set_monitors(three_monitors())
+        let full = take(.Monitor { index: 1 }, .{})?
+        assert full.to_screen(0, 0) == (Point { x: -192, y: 0 })
+        assert full.to_screen(191, 107) == (Point { x: -1, y: 107 })
+        let small = take(.Monitor { index: 1 }, .{ max_side: .Some(48) })?
+        assert small.picture.width == 48 && small.picture.height == 27
+        assert small.to_screen(0, 0) == (Point { x: -190, y: 2 })
+        assert small.to_screen(47, 26) == (Point { x: -2, y: 106 })
+        assert small.area_of(rect(12, 0, 12, 27)) == rect(-144, 0, 48, 108)
+        for x in 0u32..48 { assert small.from_screen(small.to_screen(x, 5)) == .Some((x, 5)) }
+        assert small.from_screen(Point { x: 0, y: 0 }) == .None
+        assert (try take(.MainMonitor, .{ max_side: .Some(0) })).is_err()
+    }
+}
+
+test "what is found can be clicked" {
+    provide { Fake } {
+        FakeControl.set_monitors(three_monitors())
+        let button = draw("wrw rwr")
+        FakeControl.paint(button, -100, 50)
+        FakeControl.paint(button, -20, -30)
+        let all = take(.Everything, .{})?
+        assert all.find(button, 0)? == .Some(rect(-20, -30, 3, 2))
+        assert all.find_all(button, 0)? == [rect(-20, -30, 3, 2), rect(-100, 50, 3, 2)]
+        assert (try take(.Everything, .{ max_side: .Some(100) })?.find(button, 0)).is_err()
+    }
+}
+
+test "failures are passed on and pictures copied" {
+    provide { Fake } {
+        FakeControl.fail_next(.Blocked)
+        assert (try take(.MainMonitor, .{})) == .Err(.Blocked)
+        Clipboard.write(draw("rw"))?
+        assert FakeControl.copied() == .Some(draw("rw"))
+    }
+}

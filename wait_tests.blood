@@ -1,0 +1,63 @@
+namespace screen
+
+const SPOT: Target = Target.Area { area: Rect { x: 100, y: 200, width: 40, height: 30 } }
+
+fn ms(count: i64) -> std.time.Duration { std.time.millis(count) }
+
+test "a change is noticed, with its place" {
+    provide { Fake, std.sys.Clock.Test } {
+        let before = take(SPOT, .{})?
+        assert wait_for_change(before, .{}, ms(300))? == .None
+        FakeControl.paint_after(FakeControl.captures() + 3, draw("rr rr"), 110, 210)
+        let .Some(change) = wait_for_change(before, .{}, ms(5000))? else { fail Error.NoWindow }
+        assert change.area == rect(110, 210, 2, 2)
+        assert change.shot.picture.color_at(10, 10) == .Some(RED)
+        // Something this small can be ignored, like a blinking cursor.
+        assert wait_for_change(before, .{ min_pixels: 5 }, ms(300))? == .None
+    }
+}
+
+test "a change that already happened is not missed" {
+    provide { Fake, std.sys.Clock.Test } {
+        let before = take(SPOT, .{})?
+        FakeControl.paint(draw("r"), 100, 200)
+        assert wait_for_change(before, .{}, ms(0))?.is_some()
+    }
+}
+
+test "a resized window counts as changed" {
+    provide { Fake, std.sys.Clock.Test } {
+        FakeControl.set_windows([notes(rect(5, 5, 20, 10))])
+        let before = take(.ActiveWindow, .{})?
+        FakeControl.set_windows([notes(rect(5, 5, 30, 10))])
+        let .Some(change) = wait_for_change(before, .{}, ms(100))? else { fail Error.NoWindow }
+        assert change.area == rect(5, 5, 30, 10)
+        FakeControl.set_windows([])
+        assert (try wait_for_change(before, .{}, ms(100))) == .Err(.NoWindow)
+    }
+}
+
+test "stillness is waited for" {
+    provide { Fake, std.sys.Clock.Test } {
+        for i in 1..=4u64 { FakeControl.paint_after(i, draw("r"), 100 + i.to_i32(), 200) }
+        let .Some(still) = wait_until_still(SPOT, ms(200), .{}, ms(5000))? else { fail Error.NoWindow }
+        assert still.picture.color_at(4, 0) == .Some(RED)
+        // Changes with every look, so it never settles.
+        for i in 0..60u64 { FakeControl.paint_after(FakeControl.captures() + i, if i % 2 == 0 { draw("w") } else { draw("r") }, 100, 200) }
+        assert wait_until_still(SPOT, ms(200), .{}, ms(1000))? == .None
+    }
+}
+
+test "pictures are waited for, and waited out" {
+    provide { Fake, std.sys.Clock.Test } {
+        let button = draw("wrw rwr")
+        assert wait_for_picture(button, SPOT, .{}, ms(200))? == .None
+        assert wait_until_gone(button, SPOT, .{}, ms(0))?
+        FakeControl.paint_after(FakeControl.captures() + 2, button, 120, 215)
+        let .Some(found) = wait_for_picture(button, SPOT, .{}, ms(5000))? else { fail Error.NoWindow }
+        assert found == rect(120, 215, 3, 2) && found.center() == (Point { x: 121, y: 216 })
+        assert !wait_until_gone(button, SPOT, .{}, ms(200))?
+        FakeControl.paint_after(FakeControl.captures() + 2, draw("www www"), 120, 215)
+        assert wait_until_gone(button, SPOT, .{}, ms(5000))?
+    }
+}

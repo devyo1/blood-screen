@@ -1,0 +1,145 @@
+namespace screen
+
+/// A word read from a picture.
+@derive(Eq, Show)
+pub struct TextWord { pub text: str, pub area: Rect }
+
+/// Words that stand next to each other. Two columns side by side may come out as one line.
+@derive(Eq, Show)
+pub struct TextLine {
+    /// The words with a space between them.
+    pub text: str
+    pub area: Rect
+    pub words: Vec<TextWord>
+}
+
+/// How to read text.
+@derive(Eq, Show)
+pub struct ReadOptions {
+    /// A tag like `en-US` or `fr-CA`. The user's own languages if left out.
+    pub language: Option<str> = .None
+}
+
+/// Reads the text in pictures, on this computer and without the network. It makes mistakes, most of
+/// all with small letters and with ones that look alike, such as `0` and `O`.
+pub shareable service Reader {
+    /// The lines of text in a picture. Their areas are places in the picture.
+    fn read(picture: Picture, options: ReadOptions) -> Vec<TextLine> fails { Error }
+    /// The languages that can be read. Windows' language settings add more.
+    fn languages() -> Vec<str> fails { Error }
+}
+
+/// The lines of text in a shot. Their areas are places on the screen; click their `Rect.center`.
+pub fn Shot.read(shot: Shot, options: ReadOptions) -> Vec<TextLine> needs { Reader } fails { Error } {
+    [TextLine {
+        text: line.text.clone(),
+        area: shot.area_of(line.area),
+        words: [TextWord { text: word.text.clone(), area: shot.area_of(word.area) } for word in line.words],
+    } for line in Reader.read(shot.picture, options)?]
+}
+
+/// Where text is on the screen, or `.None`. If it's there more than once, the first; use `Shot.read`
+/// and `find_text` to choose. See `find_text` for what counts.
+pub fn Shot.find_text(shot: Shot, text: str, options: ReadOptions) -> Option<Rect> needs { Reader } fails { Error } {
+    let found = find_text(shot.read(options)?, text)?
+    if found.is_empty() { .None } else { .Some(found[0]) }
+}
+
+/// Everywhere that whole words appear in lines of text: `save` finds `Save...` but not `Saved`.
+/// Capital letters, spaces, and punctuation around the words don't matter. The words must be on one
+/// line. Letters that look alike, such as `0` and `O`, count as the same if there is no better match.
+pub fn find_text(lines: [TextLine], text: str) -> Vec<Rect> fails { Error } {
+    let want = squeeze(text)
+    if want.is_empty() { fail .Invalid { message: "there is no text to look for" } }
+    let exact = places(lines, want, false)
+    if exact.is_empty() { places(lines, alike(want), true) } else { exact }
+}
+
+priv fn places(lines: [TextLine], want: [u8], loose: bool) -> Vec<Rect> {
+    let found: Vec<Rect> = []
+    for line in lines {
+        let from: u64 = 0
+        while from < line.words.len() {
+            let next = from + 1
+            if match_end(line.words, from, want, loose) is .Some(end) {
+                let area = line.words[from].area
+                for i in from..end { area = around(area, line.words[i].area) }
+                found.push(area)
+                next = end
+            }
+            from = next
+        }
+    }
+    found
+}
+
+/// The end of the run of words from `from` that reads as `want`.
+priv fn match_end(words: [TextWord], from: u64, want: [u8], loose: bool) -> Option<u64> {
+    let joined: Vec<u8> = []
+    for i in from..words.len() {
+        let word = squeeze(words[i].text)
+        joined.push_bytes(if loose { alike(word) } else { word })
+        if std.bytes.eq(joined, want) || std.bytes.eq(without_edges(joined), want) { return .Some(i + 1) }
+        // Punctuation at both ends can make it longer than what is wanted, but not by much.
+        if joined.len() > want.len() + 8 { return .None }
+    }
+    .None
+}
+
+/// Small letters without spaces.
+priv fn squeeze(text: str) -> Vec<u8> {
+    let made: Vec<u8> = []
+    for word in std.text.split_whitespace(std.text.lower(text)) { made.push_bytes(word) }
+    made
+}
+
+priv fn alike(text: [u8]) -> Vec<u8> {
+    [match b { '0' => 'o', '1' | 'i' | '|' => 'l', _ => b } for b in text]
+}
+
+/// Without punctuation at the start and end. Letters outside ASCII are kept.
+priv fn without_edges(text: [u8]) -> [u8] from { text } {
+    let start: u64 = 0
+    let end = text.len()
+    while start < end && is_punctuation(text[start]) { start += 1 }
+    while end > start && is_punctuation(text[end - 1]) { end -= 1 }
+    text[start..end]
+}
+
+priv fn is_punctuation(b: u8) -> bool {
+    b < 128 && !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'z')
+}
+
+/// Waits until text appears, and returns where it is on the screen; click its `Rect.center`. `.None`
+/// if it doesn't in time. It only reads again when something has changed, since reading is slow.
+pub fn wait_for_text(text: str, target: Target, reading: ReadOptions, options: WaitOptions, timeout: std.time.Duration) -> Option<Rect>
+    needs { Screen, Reader, std.sys.Clock } fails { Error } {
+    let end = deadline(timeout)
+    let read = take(target, .{})?
+    while true {
+        if read.find_text(text, reading)? is .Some(found) { return .Some(found) }
+        let changed = false
+        while !changed {
+            if !pause(options, end) { return .None }
+            let now = take(target, .{})?
+            // Something the same size may have moved, which changes where the text is.
+            if now.area != read.area || now.change_since(read, options).is_some() {
+                read = now
+                changed = true
+            }
+        }
+    }
+    .None
+}
+
+/// Puts words together as a line.
+priv fn line_of(move words: Vec<TextWord>) -> TextLine {
+    let text = ""
+    let area = words[0].area
+    for i in 0..words.len() {
+        if i > 0 { text.push(" ") }
+        text.push(words[i].text)
+        area = around(area, words[i].area)
+    }
+    TextLine { text, area, words }
+}

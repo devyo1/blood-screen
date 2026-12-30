@@ -1,0 +1,214 @@
+namespace screen
+
+@derive(Copy)
+@repr(C)
+priv struct RawRect { x: i32, y: i32, width: i32, height: i32 }
+
+@derive(Copy)
+@repr(C)
+priv struct RawMonitor { area: RawRect, usable: RawRect, scale_percent: u32 }
+
+@derive(Copy)
+@repr(C)
+priv struct RawWindow { area: RawRect, flags: u32, owner: u64 }
+
+/// The C functions in `native/`. Provide it next to the `Live` layers; you never call it yourself.
+pub shareable extern service Native {
+    fn monitors(mut out: [RawMonitor], mut count: u64) -> i32 = "blood_screen_monitors"
+    fn pointer(mut out: RawRect) -> i32 = "blood_screen_pointer"
+    fn capture(x: i32, y: i32, width: i32, height: i32, pointer: u32, mut out: [u8]) -> i32 = "blood_screen_capture"
+    fn window_active(mut id: u64) -> i32 = "blood_screen_window_active"
+    fn window_list(mut ids: [u64], mut count: u64) -> i32 = "blood_screen_window_list"
+    fn window_at(x: i32, y: i32, mut id: u64) -> i32 = "blood_screen_window_at"
+    fn window_info(id: u64, mut out: RawWindow) -> i32 = "blood_screen_window_info"
+    fn window_title(id: u64, mut out: [u8], mut len: u64) -> i32 = "blood_screen_window_title"
+    fn window_program(id: u64, mut out: [u8], mut len: u64) -> i32 = "blood_screen_window_program"
+    fn window_capture(id: u64, pointer: u32, mut area: RawRect, mut out: [u8]) -> i32 = "blood_screen_window_capture"
+    fn read_text(width: u32, height: u32, pixels: [u8], scale: u32, language: [u8], mut out: [u8], mut len: u64) -> i32 = "blood_screen_read_text"
+    fn read_languages(mut out: [u8], mut len: u64) -> i32 = "blood_screen_read_languages"
+    fn clipboard_write(width: u32, height: u32, pixels: [u8]) -> i32 = "blood_screen_clipboard_write"
+}
+
+// Status codes shared with native/blood_screen.h.
+priv const NO_WINDOW: i32 = -5
+priv const SIZE_CHANGED: i32 = -10
+
+priv fn check(status: i32) fails { Error } {
+    match status {
+        0 => {}
+        -1 => fail .Unsupported
+        -2 => fail .Invalid { message: "that isn't a possible size" }
+        -3 => fail .Blocked
+        -4 => fail .OffScreen
+        -5 => fail .NoWindow
+        -6 => fail .Minimized
+        -7 => fail .Protected
+        -8 => fail .NotResponding
+        -9 => fail .Invalid { message: "there isn't enough memory for this picture" }
+        -11 => fail .NoLanguage
+        _ => fail .System { code: status }
+    }
+}
+
+priv const NOWHERE: RawRect = RawRect { x: 0, y: 0, width: 0, height: 0 }
+
+priv fn rect_from(raw: RawRect) -> Rect { Rect { x: raw.x, y: raw.y, width: raw.width, height: raw.height } }
+
+priv fn flag(on: bool) -> u32 { if on { 1 } else { 0 } }
+
+/// Everything about a window, or `.None` if it closed meanwhile.
+priv fn read_window(id: u64) -> Option<Window> needs { Native } fails { Error } {
+    let raw = RawWindow { area: NOWHERE, flags: 0, owner: 0 }
+    let title = Vec.filled<u8>(4096, 0)
+    let program = Vec.filled<u8>(4096, 0)
+    let title_len: u64 = 0
+    let program_len: u64 = 0
+    for status in [
+        Native.window_info(id, mut raw),
+        Native.window_title(id, mut title, mut title_len),
+        Native.window_program(id, mut program, mut program_len),
+    ] {
+        if status == NO_WINDOW { return .None }
+        check(status)?
+    }
+    .Some(Window {
+        id,
+        title: std.text.from_utf8_lossy(title.slice(0, std.num.min(title_len, 4096))),
+        program: std.text.from_utf8_lossy(program.slice(0, std.num.min(program_len, 4096))),
+        area: rect_from(raw.area),
+        minimized: (raw.flags & 1) != 0,
+        protected: (raw.flags & 2) != 0,
+        owner: raw.owner,
+    })
+}
+
+/// The real screen.
+pub layer Screen.Live: Screen needs { Native } {
+    fn monitors() -> Vec<Monitor> fails { Error } {
+        let raw = Vec.filled<RawMonitor>(64, RawMonitor { area: NOWHERE, usable: NOWHERE, scale_percent: 0 })
+        let count: u64 = 0
+        check(Native.monitors(mut raw, mut count))?
+        [Monitor { area: rect_from(raw[i].area), usable: rect_from(raw[i].usable), scale_percent: raw[i].scale_percent }
+            for i in 0..std.num.min(count, 64)]
+    }
+    fn windows() -> Vec<Window> fails { Error } {
+        let ids = Vec.filled<u64>(1024, 0)
+        let count: u64 = 0
+        check(Native.window_list(mut ids, mut count))?
+        let found: Vec<Window> = []
+        for i in 0..std.num.min(count, 1024) {
+            if read_window(ids[i])? is .Some(window) {
+                if !window.title.is_empty() { found.push(window.clone()) }
+            }
+        }
+        found
+    }
+    fn window(id: u64) -> Option<Window> fails { Error } { read_window(id)? }
+    fn window_at(at: Point) -> Option<Window> fails { Error } {
+        let id: u64 = 0
+        let status = Native.window_at(at.x, at.y, mut id)
+        if status == NO_WINDOW { return .None }
+        check(status)?
+        read_window(id)?
+    }
+    fn active() -> u64 fails { Error } {
+        let id: u64 = 0
+        check(Native.window_active(mut id))?
+        id
+    }
+    fn pointer() -> Point fails { Error } {
+        let raw = NOWHERE
+        check(Native.pointer(mut raw))?
+        Point { x: raw.x, y: raw.y }
+    }
+    fn capture(area: Rect, with_pointer: bool) -> Picture fails { Error } {
+        check_size(area)?
+        let pixels = Vec.filled<u8>(area.width.to_u64() * area.height.to_u64() * 4, 0)
+        check(Native.capture(area.x, area.y, area.width, area.height, flag(with_pointer), mut pixels))?
+        Picture { width: area.width.to_u32(), height: area.height.to_u32(), pixels }
+    }
+    fn capture_window(window_id: u64, with_pointer: bool) -> (Picture, Rect) fails { Error } {
+        let raw = NOWHERE
+        let pixels: Vec<u8> = []
+        // The first call only learns the size. More are needed if the window is being resized.
+        for _ in 0..10 {
+            let status = Native.window_capture(window_id, flag(with_pointer), mut raw, mut pixels)
+            if status != SIZE_CHANGED {
+                check(status)?
+                let area = rect_from(raw)
+                return (Picture { width: area.width.to_u32(), height: area.height.to_u32(), pixels }, area)
+            }
+            pixels = Vec.filled<u8>(raw.width.to_u64() * raw.height.to_u64() * 4, 0)
+        }
+        fail .NotResponding
+    }
+}
+
+/// Refuses sizes no desktop has before memory is set aside for them.
+priv fn check_size(area: Rect) fails { Error } {
+    if area.width <= 0 || area.height <= 0 || area.width > 65535 || area.height > 65535 {
+        fail .Invalid { message: "that isn't a possible size" }
+    }
+}
+
+/// Windows' own text reader. Provide it by name.
+pub layer Reader.Live: Reader needs { Native } {
+    fn read(picture: Picture, options: ReadOptions) -> Vec<TextLine> fails { Error } {
+        let language = options.language ?? ""
+        let cap: u64 = 262144
+        while true {
+            let raw = Vec.filled<u8>(cap, 0)
+            let len: u64 = 0
+            let status = Native.read_text(picture.width, picture.height, picture.pixels, reading_scale(picture), language, mut raw, mut len)
+            if status != SIZE_CHANGED {
+                check(status)?
+                return decode_lines(raw[..len])
+            }
+            cap = len
+        }
+        []
+    }
+    fn languages() -> Vec<str> fails { Error } {
+        let raw = Vec.filled<u8>(16384, 0)
+        let len: u64 = 0
+        check(Native.read_languages(mut raw, mut len))?
+        std.text.split_whitespace(std.text.from_utf8_lossy(raw.slice(0, len)))
+    }
+}
+
+/// How much to enlarge before reading. In tests with common fonts at 11 and 12 pixels, 3 times read
+/// the most words right. Less for big pictures: Windows takes 10000 pixels a side, and time grows.
+priv fn reading_scale(picture: Picture) -> u32 {
+    let longest = std.num.max(picture.width, picture.height).to_u64()
+    let pixels = picture.width.to_u64() * picture.height.to_u64()
+    for scale in [3u64, 2] {
+        if longest * scale <= 10000 && pixels * scale * scale <= 40000000 { return scale.to_u32() }
+    }
+    1
+}
+
+/// Reads the words as native/blood_screen.h describes them.
+priv fn decode_lines(raw: [u8]) -> Vec<TextLine> {
+    let lines: Vec<TextLine> = []
+    let words: Vec<TextWord> = []
+    let current: i32 = 0
+    let at: u64 = 0
+    while at < raw.len() {
+        let number = number_at(raw, at)
+        if number != current && !words.is_empty() { lines.push(line_of(std.mem.take(mut words))) }
+        current = number
+        let area = Rect { x: number_at(raw, at + 4), y: number_at(raw, at + 8), width: number_at(raw, at + 12), height: number_at(raw, at + 16) }
+        let len = number_at(raw, at + 20).to_u64()
+        words.push(TextWord { text: std.text.from_utf8_lossy(raw[at + 28..at + 28 + len].to_vec()), area })
+        at += 28 + (len + 3) / 4 * 4
+    }
+    if !words.is_empty() { lines.push(line_of(words)) }
+    lines
+}
+
+priv fn number_at(raw: [u8], at: u64) -> i32 { std.bytes.load_u32_le(raw, at).to_i32() }
+
+/// The real clipboard. Provide it by name.
+pub layer Clipboard.Live: Clipboard needs { Native } {
+    fn write(picture: Picture) fails { Error } { check(Native.clipboard_write(picture.width, picture.height, picture.pixels))? }
+}

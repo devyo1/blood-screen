@@ -1,0 +1,34 @@
+/// Says what changes on the main monitor for 20 seconds, and saves nothing.
+namespace examples.changes
+
+pub fn main() fails { screen.Error, std.sys.IoError } {
+    provide { std.sys.Host, screen.Native, screen.Screen.Live } {
+        std.sys.Stdio.write_out("Watching the main monitor for 20 seconds.\n")?
+        let count = report(std.time.millis(20000))?
+        std.sys.Stdio.write_out("$count changes.\n")?
+    }
+}
+
+fn report(length: std.time.Duration) -> u64 needs { screen.Screen, std.sys.Clock, std.sys.Stdio } fails { screen.Error, std.sys.IoError } {
+    let end = std.sys.Clock.now() + length.ns.to_u64()
+    let last = screen.take(.MainMonitor, .{})?
+    let count: u64 = 0
+    while std.sys.Clock.now() < end {
+        let left = std.time.Duration { ns: (end - std.sys.Clock.now()).to_i64() }
+        // Fewer than 40 pixels is usually a blinking cursor.
+        let .Some(change) = screen.wait_for_change(last, .{ min_pixels: 40 }, left)? else { break }
+        let a = change.area
+        std.sys.Stdio.write_out("${a.width}x${a.height} at ${a.x},${a.y}\n")?
+        last = change.shot
+        count += 1
+    }
+    count
+}
+
+test "each change is reported once" {
+    provide { screen.Fake, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let patch = screen.Picture.from_pixels(10, 10, Vec.filled<u8>(400, 255))?
+        screen.FakeControl.paint_after(3, patch, 50, 60)
+        assert report(std.time.millis(1000))? == 1
+    }
+}

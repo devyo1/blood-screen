@@ -1,0 +1,163 @@
+namespace screen
+
+/// What to take a picture of.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    /// All monitors in one picture. Places that are on none of them are black.
+    Everything,
+    MainMonitor,
+    /// A monitor by its place in `Screen.monitors`, from 0.
+    Monitor { index: u64 },
+    /// The monitor the pointer is on.
+    PointerMonitor,
+    /// Part of the screen. Anything past the edge of the desktop is left out.
+    Area { area: Rect },
+    /// The window in front, without anything that covers it.
+    ActiveWindow,
+    /// A window without anything that covers it. It can't be minimized.
+    Window { id: u64 },
+    /// The place on the screen where a window is, with whatever covers it.
+    WindowOnScreen { id: u64 },
+}
+
+/// How to take a picture.
+@derive(Copy, Eq, Show)
+pub struct Options {
+    /// Draw the mouse pointer too.
+    pub pointer: bool = false
+    /// Shrink the picture so neither side is longer than this. It is never enlarged.
+    pub max_side: Option<u32> = .None
+}
+
+/// A picture and where on the screen it was taken.
+@derive(Eq, Show)
+pub struct Shot {
+    pub picture: Picture
+    /// The part of the screen it shows. Smaller than asked for if some was past the desktop's edge.
+    pub area: Rect
+    // For `again`: always an area or a window, so that it keeps looking at the same thing.
+    priv source: Target
+    priv options: Options
+}
+
+/// Takes a picture: `screen.take(.MainMonitor, .{})?.picture.to_png()?`.
+pub fn take(target: Target, options: Options) -> Shot needs { Screen } fails { Error } {
+    if options.max_side == .Some(0) { fail .Invalid { message: "max_side must be at least 1" } }
+    let source = settle(target)?
+    let taken = match source {
+        .Window { id } => Screen.capture_window(id, options.pointer)?
+        .Area { area } => (Screen.capture(area, options.pointer)?, area)
+        _ => fail .OffScreen
+    }
+    let (picture, area) = move taken
+    if options.max_side is .Some(most) { picture = picture.shrink_to(most)? }
+    Shot { picture, area, source, options }
+}
+
+/// Turns a target into an area on the desktop, or a window's id.
+priv fn settle(target: Target) -> Target needs { Screen } fails { Error } {
+    match target {
+        .Everything => .Area { area: desktop_area()? }
+        .MainMonitor => .Area { area: monitor_area(0)? }
+        .Monitor { index } => .Area { area: monitor_area(index)? }
+        .PointerMonitor => {
+            let at = Screen.pointer()?
+            for monitor in Screen.monitors()? {
+                if monitor.area.contains(at) { return .Area { area: monitor.area } }
+            }
+            .Area { area: monitor_area(0)? }
+        }
+        .Area { area } => .Area { area: on_desktop(area)? }
+        .ActiveWindow => .Window { id: Screen.active()? }
+        .Window { id } => .Window { id }
+        .WindowOnScreen { id } => {
+            for window in Screen.windows()? {
+                if window.id == id {
+                    if window.minimized { fail .Minimized }
+                    return .Area { area: on_desktop(window.area)? }
+                }
+            }
+            fail .NoWindow
+        }
+    }
+}
+
+priv fn monitor_area(index: u64) -> Rect needs { Screen } fails { Error } {
+    let monitors = Screen.monitors()?
+    if index >= monitors.len() { fail .Invalid { message: "there is no monitor $index; there are ${monitors.len()}, from 0" } }
+    monitors[index].area
+}
+
+/// The part of an area that some monitor shows.
+priv fn on_desktop(area: Rect) -> Rect needs { Screen } fails { Error } {
+    if area.width <= 0 || area.height <= 0 { fail .Invalid { message: "an area needs a width and a height" } }
+    let seen: Option<Rect> = .None
+    for monitor in Screen.monitors()? {
+        if area.overlap(monitor.area) is .Some(part) {
+            seen = .Some(if seen is .Some(before) { around(before, part) } else { part })
+        }
+    }
+    seen ?? (fail .OffScreen)
+}
+
+/// Takes the same picture again, with the same options. A window taken with `.Window` or
+/// `.ActiveWindow` is followed if it moves; the other targets keep looking at the same place.
+pub fn Shot.again(shot: Shot) -> Shot needs { Screen } fails { Error } { take(shot.source, shot.options)? }
+
+/// The place on the screen that a pixel of the picture shows. Use it to click on what you found.
+pub fn Shot.to_screen(shot: Shot, x: u32, y: u32) -> Point {
+    Point {
+        x: shot.area.x + middle_of(x, shot.picture.width, shot.area.width),
+        y: shot.area.y + middle_of(y, shot.picture.height, shot.area.height),
+    }
+}
+
+/// When one pixel stands for several on the screen, the middle one.
+priv fn middle_of(at: u32, pixels: u32, size: i32) -> i32 {
+    if pixels == 0 { return 0 }
+    let inside = std.num.min(at, pixels - 1).to_i64()
+    ((inside * 2 + 1) * size.to_i64() / (pixels.to_i64() * 2)).to_i32()
+}
+
+/// The pixel that shows a place on the screen, or `.None` if it isn't in the picture.
+pub fn Shot.from_screen(shot: Shot, at: Point) -> Option<(u32, u32)> {
+    if !shot.area.contains(at) { return .None }
+    let x = (at.x - shot.area.x).to_i64() * shot.picture.width.to_i64() / shot.area.width.to_i64()
+    let y = (at.y - shot.area.y).to_i64() * shot.picture.height.to_i64() / shot.area.height.to_i64()
+    .Some((x.to_u32(), y.to_u32()))
+}
+
+/// The part of the screen that a part of the picture shows.
+pub fn Shot.area_of(shot: Shot, part: Rect) -> Rect {
+    let x = scaled(part.x, shot.picture.width, shot.area.width)
+    let y = scaled(part.y, shot.picture.height, shot.area.height)
+    Rect {
+        x: shot.area.x + x, y: shot.area.y + y,
+        width: scaled(part.x + part.width, shot.picture.width, shot.area.width) - x,
+        height: scaled(part.y + part.height, shot.picture.height, shot.area.height) - y,
+    }
+}
+
+priv fn scaled(at: i32, pixels: u32, size: i32) -> i32 {
+    if pixels == 0 { return 0 }
+    (at.to_i64() * size.to_i64() / pixels.to_i64()).to_i32()
+}
+
+/// Where a picture appears in this one, as a place on the screen; click its `Rect.center`. The shot
+/// must not be shrunk, and the picture must have the size it has on the screen.
+pub fn Shot.find(shot: Shot, part: Picture, tolerance: u8) -> Option<Rect> fails { Error } {
+    check_full_size(shot)?
+    if shot.picture.find(part, tolerance) is .Some(at) { .Some(shot.area_of(at)) } else { .None }
+}
+
+/// Every place a picture appears, as places on the screen. They don't overlap.
+pub fn Shot.find_all(shot: Shot, part: Picture, tolerance: u8) -> Vec<Rect> fails { Error } {
+    check_full_size(shot)?
+    [shot.area_of(at) for at in shot.picture.find_all(part, tolerance)]
+}
+
+priv fn check_full_size(shot: Shot) fails { Error } {
+    if shot.picture.width.to_i64() != shot.area.width.to_i64() || shot.picture.height.to_i64() != shot.area.height.to_i64() {
+        fail .Invalid { message: "pictures can only be found in a shot taken without max_side" }
+    }
+}

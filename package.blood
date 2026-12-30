@@ -1,0 +1,19 @@
+/// `screen`: take pictures of the screen and look at them. `native/` holds the operating-system code.
+Package {
+    name: "screen"
+    version: "0.1.0"
+    // Only for pauses between looks, as in `wait_for_change`.
+    caps: [.Clock]
+    ffi: Ffi {
+        symbols: ["blood_screen_*"]
+        common: Link { include_dirs: ["native"] }
+        windows: Link {
+            c_sources: ["native/blood_screen_win.c", "native/blood_screen_text_win.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+            libs: ["user32", "gdi32", "dwmapi", "shcore", "runtimeobject"]
+        }
+        linux: Link { c_sources: ["native/blood_screen_stub.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
+        macos: Link { c_sources: ["native/blood_screen_stub.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
+    }
+    deps: [Dep { name: "image", source: .Blood }]
+}

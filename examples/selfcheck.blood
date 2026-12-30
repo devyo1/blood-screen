@@ -1,0 +1,68 @@
+/// Checks that `screen` works on this computer, and says how fast it is. It only looks; nothing is
+/// saved or changed.
+namespace examples.selfcheck
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, screen.Native, screen.Screen.Live, screen.Reader.Live } {
+        try { check()?; 0 } catch {
+            Wrong { what } => { std.sys.Stdio.eprintln("problem: $what"); 1 }
+            std.sys.IoError { .. } => 1
+            e => { std.sys.Stdio.eprintln("problem: $e"); 1 }
+        }
+    }
+}
+
+@derive(Eq, Show)
+struct Wrong { what: str }
+
+fn check() needs { screen.Screen, screen.Reader, std.sys.Clock, std.sys.Stdio } fails { Wrong, screen.Error, std.sys.IoError } {
+    let monitors = screen.Screen.monitors()?
+    for i in 0..monitors.len() {
+        let started = std.sys.Clock.now()
+        let shot = screen.take(.Monitor { index: i }, .{})?
+        let took = (std.sys.Clock.now() - started) / 1000000
+        if shot.area != monitors[i].area { fail Wrong { what: "monitor $i was captured at the wrong size" } }
+        let note = if shot.picture.is_blank() { ", but it is all one color" } else { "" }
+        std.sys.Stdio.write_out("monitor $i: ${shot.picture.width}x${shot.picture.height} in $took ms$note\n")?
+    }
+    let all = screen.take(.Everything, .{})?
+    let around = screen.desktop_area()?
+    if all.area != around { fail Wrong { what: "the whole desktop was captured at the wrong size" } }
+    let started = std.sys.Clock.now()
+    let png = all.picture.to_png()?
+    let saved = std.sys.Clock.now()
+    let small = all.picture.shrink_to(1568)?
+    let shrunk = std.sys.Clock.now()
+    let same = all.picture.difference(all.picture, 0)
+    let compared = std.sys.Clock.now()
+    if same.is_some() { fail Wrong { what: "a picture differs from itself" } }
+    if screen.Picture.decode(png)? != all.picture { fail Wrong { what: "a saved picture reads back differently" } }
+    // The last corner is the slowest place to find something.
+    let corner = screen.Rect { x: around.width - 24, y: around.height - 24, width: 24, height: 24 }
+    let part = all.picture.crop(corner)?
+    let looking = std.sys.Clock.now()
+    if all.picture.find(part, 0).is_none() { fail Wrong { what: "a part of a picture isn't found in it" } }
+    let found = std.sys.Clock.now()
+    std.sys.Stdio.write_out("whole desktop, ${around.width}x${around.height}: PNG ${(saved - started) / 1000000} ms, shrink to ${small.width}x${small.height} ${(shrunk - saved) / 1000000} ms, compare ${(compared - shrunk) / 1000000} ms, find ${(found - looking) / 1000000} ms\n")?
+    if screen.Reader.languages()?.is_empty() {
+        std.sys.Stdio.write_out("no language for reading text is installed\n")?
+    } else {
+        let page = screen.take(.MainMonitor, .{})?
+        let began = std.sys.Clock.now()
+        let words: u64 = 0
+        for line in page.read(.{})? { words += line.words.len() }
+        std.sys.Stdio.write_out("main monitor: $words words read in ${(std.sys.Clock.now() - began) / 1000000} ms\n")?
+    }
+    let windows = 0u64
+    let blank = 0u64
+    for window in screen.Screen.windows()? {
+        if !window.minimized && !window.protected {
+            // A window may close or get stuck at any moment, which isn't this package's fault.
+            if (try screen.take(.Window { id: window.id }, .{})) is .Ok(shot) {
+                windows += 1
+                if shot.picture.is_blank() { blank += 1 }
+            }
+        }
+    }
+    std.sys.Stdio.write_out("$windows windows captured, $blank of them all one color\nscreen works here\n")?
+}

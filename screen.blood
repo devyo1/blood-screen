@@ -1,0 +1,161 @@
+/// Take pictures of the screen, a part of it, or one window, look at them, and read their text.
+///
+/// `take` makes a `Shot`: a `Picture` that remembers where on the screen it came from, so a place in
+/// the picture can be turned back into a place to click, even after shrinking it.
+namespace screen
+
+/// Why a call failed.
+@derive(Eq, Show)
+pub enum Error {
+    /// This operating system has no backend yet.
+    Unsupported,
+    /// The computer is locked, or is asking for an administrator's permission. Try again later.
+    Blocked,
+    /// None of the area is on a monitor.
+    OffScreen,
+    /// The window was closed, or there is no window in front.
+    NoWindow,
+    /// The window is minimized, so there is nothing to see. Restore it first.
+    Minimized,
+    /// The window's program doesn't allow pictures of it, as some password managers and video players do.
+    Protected,
+    /// The window's program is stuck. `Target.WindowOnScreen` still shows what's visible.
+    NotResponding,
+    /// The computer can't read text in this language. Windows' language settings can add it.
+    NoLanguage,
+    /// An argument is out of range. `message` says which.
+    Invalid { message: str },
+    /// The operating system failed with this error code.
+    System { code: i32 },
+}
+
+/// The error as a sentence to show people.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Unsupported => "taking pictures of the screen isn't available on this system yet",
+        .Blocked => "the screen can't be seen; the computer may be locked or asking for permission",
+        .OffScreen => "this area isn't on any monitor",
+        .NoWindow => "there is no such window",
+        .Minimized => "the window is minimized",
+        .Protected => "the window's program doesn't allow pictures of it",
+        .NotResponding => "the window's program isn't responding",
+        .NoLanguage => "this computer can't read text in that language",
+        .Invalid { message } => message.clone(),
+        .System { code } => "the system failed with error $code",
+    }
+}
+
+/// A place on the desktop in physical pixels. It can be negative with more than one monitor.
+@derive(Copy, Eq, Show)
+pub struct Point { pub x: i32, pub y: i32 }
+
+/// A rectangle in physical pixels, on the desktop or in a picture.
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
+
+/// The middle of a rectangle.
+pub fn Rect.center(area: Rect) -> Point { Point { x: area.x + area.width / 2, y: area.y + area.height / 2 } }
+
+/// Whether a point is inside a rectangle.
+pub fn Rect.contains(area: Rect, at: Point) -> bool {
+    at.x >= area.x && at.y >= area.y
+        && at.x.to_i64() < area.x.to_i64() + area.width.to_i64() && at.y.to_i64() < area.y.to_i64() + area.height.to_i64()
+}
+
+/// The part two rectangles share, or `.None` if they don't touch.
+pub fn Rect.overlap(a: Rect, b: Rect) -> Option<Rect> {
+    let left = std.num.max(a.x, b.x)
+    let top = std.num.max(a.y, b.y)
+    // Sums are done in 64 bits: an area from outside can be anywhere.
+    let right = std.num.min(a.x.to_i64() + a.width.to_i64(), b.x.to_i64() + b.width.to_i64())
+    let bottom = std.num.min(a.y.to_i64() + a.height.to_i64(), b.y.to_i64() + b.height.to_i64())
+    let width = right - left.to_i64()
+    let height = bottom - top.to_i64()
+    if width <= 0 || height <= 0 { return .None }
+    .Some(Rect { x: left, y: top, width: width.to_i32(), height: height.to_i32() })
+}
+
+/// The smallest rectangle around both.
+priv fn around(a: Rect, b: Rect) -> Rect {
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    Rect {
+        x, y,
+        width: std.num.max(a.x + a.width, b.x + b.width) - x,
+        height: std.num.max(a.y + a.height, b.y + b.height) - y,
+    }
+}
+
+/// One monitor.
+@derive(Copy, Eq, Show)
+pub struct Monitor {
+    pub area: Rect
+    /// The part not covered by the taskbar.
+    pub usable: Rect
+    /// How much Windows enlarges text and buttons here: 100, 125, 150 and so on.
+    pub scale_percent: u32
+}
+
+/// A window, as it was when you asked. Its `id` is the same as in the `input` package.
+@derive(Eq, Show)
+pub struct Window {
+    pub id: u64
+    pub title: str
+    /// The program's file name, like `notepad.exe`. Empty if the system won't say.
+    pub program: str
+    pub area: Rect
+    pub minimized: bool
+    /// Its program doesn't allow pictures of it. It's black or missing in pictures of the screen.
+    pub protected: bool
+    /// The id of the main window if this is one of its dialogs, else its own.
+    pub owner: u64
+}
+
+/// Whether the window's title or program contains `text`. Capital letters don't matter.
+pub fn Window.mentions(window: Window, text: str) -> bool {
+    let want = std.text.lower(text)
+    std.text.lower(window.title).contains(want) || std.text.lower(window.program).contains(want)
+}
+
+/// Sees the screen. It can't change anything. Most programs use `take` instead of calling this.
+pub shareable service Screen {
+    /// Every monitor. The main one is first.
+    fn monitors() -> Vec<Monitor> fails { Error }
+    /// Every window with a title, front to back. Minimized ones are included.
+    fn windows() -> Vec<Window> fails { Error }
+    /// One window, or `.None` if it was closed. Its title may be empty.
+    fn window(id: u64) -> Option<Window> fails { Error }
+    /// The window that a click here would reach. Menus count, and have no title.
+    fn window_at(at: Point) -> Option<Window> fails { Error }
+    /// The id of the window in front.
+    fn active() -> u64 fails { Error }
+    /// Where the pointer is.
+    fn pointer() -> Point fails { Error }
+    /// What an area of the screen shows. All of it must be within `desktop_area`.
+    fn capture(area: Rect, with_pointer: bool) -> Picture fails { Error }
+    /// A window without anything that covers it, and where it is.
+    fn capture_window(window_id: u64, with_pointer: bool) -> (Picture, Rect) fails { Error }
+}
+
+/// Puts pictures on the clipboard, for pasting into other programs.
+pub shareable service Clipboard {
+    /// Replaces whatever is on the clipboard.
+    fn write(picture: Picture) fails { Error }
+}
+
+/// The front-most window whose title or program contains `text`. Capital letters don't matter.
+pub fn find_window(text: str) -> Option<Window> needs { Screen } fails { Error } {
+    for window in Screen.windows()? {
+        if window.mentions(text) { return .Some(window.clone()) }
+    }
+    .None
+}
+
+/// The rectangle around every monitor. Its corners may be on none of them.
+pub fn desktop_area() -> Rect needs { Screen } fails { Error } {
+    let monitors = Screen.monitors()?
+    if monitors.is_empty() { fail .Blocked }
+    let all = monitors[0].area
+    for monitor in monitors { all = around(all, monitor.area) }
+    all
+}
