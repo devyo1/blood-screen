@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="A screen with a drop of blood in a viewfinder">
+  <defs>
+    <linearGradient id="side" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c3c8d2"/>
+      <stop offset="1" stop-color="#878d9b"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e6e9ef"/>
+    </linearGradient>
+    <linearGradient id="drop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff4d57"/>
+      <stop offset="1" stop-color="#c40d22"/>
+    </linearGradient>
+  </defs>
+  <path d="M104 190H152L160 226H96Z" fill="#878d9b"/>
+  <rect x="70" y="220" width="116" height="20" rx="10" fill="url(#side)"/>
+  <rect x="12" y="18" width="232" height="182" rx="30" fill="url(#side)"/>
+  <rect x="28" y="32" width="200" height="148" rx="18" fill="url(#top)"/>
+  <path d="M52 78V68A12 12 0 0 1 64 56H74M182 56H192A12 12 0 0 1 204 68V78M204 134V144A12 12 0 0 1 192 156H182M74 156H64A12 12 0 0 1 52 144V134" fill="none" stroke="#5b6170" stroke-width="9" stroke-linecap="round"/>
+  <path d="M128 50C140 71 162 92 162 116A34 34 0 0 1 94 116C94 92 116 71 128 50Z" fill="url(#drop)"/>
+  <path d="M109 116A19 19 0 0 0 124 135" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="7" stroke-linecap="round"/>
+</svg>

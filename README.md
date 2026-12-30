@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" width="128" alt="A screen with a drop of blood in a viewfinder"></p>
+
 # blood-screen
 
 Take pictures of the screen, one monitor, a part of it or a single window. Read the text in them, and find, compare and wait for things. A [Blood](https://github.com/anomalyco/blood) package for Windows 10 and 11, made to go with [`blood-input`](https://github.com/devyo1/blood-input).
