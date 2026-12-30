@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Fixed: programs that installed the package from GitHub on Windows failed to link, with `undefined symbol: IID_IAsyncInfo`.
+
 ## 0.1.0
 
 - `take` captures all monitors, one monitor, an area, or a window even when it's covered, with or without the pointer.

@@ -38,6 +38,7 @@ typedef __x_ABI_CWindows_CStorage_CStreams_CIBuffer Buffer;
 static const IID ENGINE_STATICS = {0x5bffa85a, 0x3384, 0x3540, {0x99, 0x40, 0x69, 0x91, 0x20, 0xd4, 0x28, 0xa8}};
 static const IID LANGUAGE_FACTORY = {0x9b0252ac, 0x0c27, 0x44f8, {0xb7, 0x92, 0x97, 0x93, 0xfb, 0x66, 0xc6, 0x3e}};
 static const IID BUFFER_STATICS = {0x320b7e22, 0x3cb0, 0x4cdf, {0x86, 0x63, 0x1d, 0x28, 0x91, 0x00, 0x65, 0xeb}};
+static const IID ASYNC_INFO = {0x00000036, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 static const IID BITMAP_STATICS = {0xdf0385db, 0x672f, 0x4a9d, {0x80, 0x6e, 0xc2, 0x44, 0x2f, 0x34, 0x3e, 0x86}};
 
 #define RELEASE(object) do { if ((object) != NULL) { (object)->lpVtbl->Release(object); (object) = NULL; } } while (0)
@@ -130,7 +131,7 @@ static HRESULT make_engine(EngineStatics *engines, const uint8_t *tag, size_t ta
 static HRESULT wait_for(Reading *reading, Result **result) {
     IAsyncInfo *info = NULL;
     AsyncStatus status = Started;
-    HRESULT hr = reading->lpVtbl->QueryInterface(reading, &IID_IAsyncInfo, (void **)&info);
+    HRESULT hr = reading->lpVtbl->QueryInterface(reading, &ASYNC_INFO, (void **)&info);
     ULONGLONG end = GetTickCount64() + 60000;
     while (SUCCEEDED(hr) && SUCCEEDED(hr = info->lpVtbl->get_Status(info, &status)) && status == Started) {
         if (GetTickCount64() > end) {

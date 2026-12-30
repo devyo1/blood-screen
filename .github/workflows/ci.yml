@@ -30,6 +30,9 @@ jobs:
       - run: blood test
       - name: Check the real system calls
         run: bash tests/live_win.sh
+      - name: Install this commit in another project
+        if: github.event_name == 'push'
+        run: bash tests/installed.sh "$GITHUB_SHA"
       - name: Run the self-check
         run: |
           blood build examples.selfcheck.main -o selfcheck.exe
