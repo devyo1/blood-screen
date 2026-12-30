@@ -10,7 +10,7 @@ std.sys.Fs.write("now.png", shot.picture.to_png()?)?
 ## Install
 
 ```sh
-blood pkg add https://github.com/devyo1/blood-screen.git --name screen --rev v0.1.0 --caps Clock --allow-ffi
+blood pkg add github:devyo1/blood-screen@v0.1.0 --name screen --caps Clock --allow-ffi
 ```
 
 ## Use
